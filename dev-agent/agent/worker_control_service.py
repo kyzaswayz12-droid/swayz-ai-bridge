@@ -6,10 +6,14 @@ from .control_authentication import ControlAuthenticator
 from .emergency_stop import EmergencyStop
 from .worker_journal import WorkerJournal
 from pathlib import Path
+from .slack_approval import SlackApprovalStore
 
 
 class WorkerControlService:
-    def __init__(self, replay_path, stop_path, journal_path, key, *, task_db=None, job_db=None, held_db=None):
+    def __init__(self, replay_path, stop_path, journal_path, key, *, task_db=None, job_db=None, held_db=None,
+                 approval_db=None, approval_owner=None, approval_channel=None):
+        self.approvals = (SlackApprovalStore(approval_db, approval_owner, approval_channel)
+                          if approval_db is not None else None)
         self.auth = ControlAuthenticator(replay_path, key)
         self.stop = EmergencyStop(stop_path)
         self.journal = WorkerJournal(journal_path)
@@ -27,6 +31,11 @@ class WorkerControlService:
         if action == "status":
             return {"action": "status", "stopped": self.stop.is_stopped(),
                     "worker_health": "not_verified"}
+        if action == "approve_label_validator":
+            if self.approvals is None:
+                raise PermissionError("Slack approval intake disabled")
+            self.approvals.register(request, raw, signature)
+            return {"action": action, "job_id": request["job_id"], "state": "held"}
         if action == "stage":
             if not self.held_db or not self.task_db:
                 raise PermissionError("Held task staging not configured")
@@ -61,6 +70,8 @@ class WorkerControlService:
                     held = db.execute("SELECT state FROM held_tasks WHERE job_id=?", (request["job_id"],)).fetchone()
                 if held is not None:
                     state = held[0]
+            if state == "not_found" and self.approvals is not None and self.approvals.contains(request["job_id"]):
+                state = "held"
             result = {"action": "job_status", "job_id": request["job_id"], "state": state}
             # The supervised worker records a pass with exit code 0 only after cleanup.
             if record is not None and record[:2] == ("passed", 0):
