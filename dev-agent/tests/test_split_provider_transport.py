@@ -247,6 +247,7 @@ class ScopedDevelopmentTransportTests(ProviderTransportFixture):
         return {
             "description": "Add a simulated paper ledger regression test",
             "receipt_sha256": "c" * 64,
+            "stop_generation": 0,
             "source_files": {"trading/risk.py": "def limit():\n    return 5\n"},
             "editable_files": ["tests/test_paper_limits.py"],
         }
@@ -295,3 +296,15 @@ class ScopedDevelopmentTransportTests(ProviderTransportFixture):
         with self.assertRaisesRegex(PermissionError, "outside the approved scope"):
             self.worker(development_context=context)
         self.assertEqual(self.calls, ["openai"])
+
+    def test_provider_proof_refuses_a_revoked_generation(self):
+        context = self.context()
+        self.prepare(development_context=context)
+        with sqlite3.connect(self.stop) as db:
+            db.execute("CREATE TABLE stop_generation (id INTEGER PRIMARY KEY, generation INTEGER)")
+            db.execute("INSERT INTO stop_generation VALUES (1, 1)")
+        with patch("agent.split_provider_transport.os.geteuid", return_value=0):
+            with self.assertRaisesRegex(PermissionError, "no longer armed"):
+                issue_stop_proof(job_id=JOB, phase="openai", grant_bytes=self.grant_bytes,
+                                 stop_db=self.stop, signing_key=self.signer, now=NOW,
+                                 stop_generation=context["stop_generation"])

@@ -106,6 +106,7 @@ class ReviewedProviderSnapshotTests(unittest.TestCase):
         context = {
             "description": "Add tests for the paper ledger",
             "receipt_sha256": "c" * 64,
+            "stop_generation": 0,
             "source_files": {"trading/risk.py": "limit = 5\n"},
             "editable_files": ["tests/test_paper_ledger.py"],
         }

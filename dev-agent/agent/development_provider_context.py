@@ -8,7 +8,7 @@ from .change_plan import BLOCKED, PATH, SHA64
 from .collaboration_cost_preview import MAX_TASK_BYTES
 
 
-_FIELDS = {"description", "receipt_sha256", "source_files", "editable_files"}
+_FIELDS = {"description", "receipt_sha256", "source_files", "editable_files", "stop_generation"}
 
 
 def validate_development_paths(paths):
@@ -28,6 +28,8 @@ def encode_development_context(context):
     task = context["description"]
     receipt = context["receipt_sha256"]
     sources = context["source_files"]
+    if type(context["stop_generation"]) is not int or context["stop_generation"] < 0:
+        raise ValueError("Invalid development stop generation")
     editable = context["editable_files"]
     if (not isinstance(task, str) or not 1 <= len(task) <= 400 or task.strip() != task
             or not isinstance(receipt, str) or not SHA64.fullmatch(receipt)

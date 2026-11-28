@@ -18,7 +18,7 @@ from agent.development_provider_context import (
 from agent.reviewed_provider_snapshot import SLACK_JOB, load_reviewed_plan
 from agent.snapshot_reverification import verify_snapshot_before_execution
 from agent.worker_snapshot import prepare_readonly_snapshot
-from swayz_one_shot_window import CONFIG, protected_json
+from deployment.swayz_one_shot_window import CONFIG, protected_json
 
 
 RESULTS = Path("/home/swayzdev/swayz-agent/data/provider-results")

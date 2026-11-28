@@ -82,9 +82,10 @@ class WorkerControlService:
                     store is not None and store.contains(request["job_id"])
                     for store in (self.approvals, self.development_approvals)):
                 state = "held"
-            if state not in ("passed", "failed", "blocked") and self.approvals is not None:
-                if self.approvals.contains(request["job_id"]):
-                    state = read_failure(request["job_id"]) or state
+            if state not in ("passed", "failed", "blocked") and any(
+                    store is not None and store.contains(request["job_id"])
+                    for store in (self.approvals, self.development_approvals)):
+                state = read_failure(request["job_id"]) or state
             result = {"action": "job_status", "job_id": request["job_id"], "state": state}
             # The supervised worker records a pass with exit code 0 only after cleanup.
             if record is not None and record[:2] == ("passed", 0):

@@ -61,7 +61,10 @@ def _root_grant_check(*, job_id, grant_digest, grant_directory, signing_key,
         task_hash = payload["task_sha256"]
         if (type(version) is not int or version not in (1, 2)
                 or not isinstance(task_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", task_hash)
-                or (version == 1 and task_hash != hashlib.sha256(TASK.encode()).hexdigest())):
+                or (version == 1 and (task_hash != hashlib.sha256(TASK.encode()).hexdigest()
+                                      or "stop_generation" in payload))
+                or (version == 2 and (type(payload.get("stop_generation")) is not int
+                                      or payload["stop_generation"] < 0))):
             raise ValueError("Unknown provider grant scope")
         if (payload["job_id"] != job_id or payload["purpose"] != "swayz-provider-only-proposal"
                 or payload["models"] != list(MODELS)
@@ -113,7 +116,8 @@ def _answer(*, request, peer_uid, allowed_uid, root_grants, signing_key,
         budget_db=budget_db,now=now)
     return issue_stop_proof(job_id=request["job_id"],phase=phase,
                             grant_bytes=data,stop_db=stop_db,
-                            signing_key=signing_key,now=now)
+                            signing_key=signing_key,now=now,
+                            stop_generation=json.loads(data)["payload"].get("stop_generation"))
 
 
 def request_stop_proof_socket(*, socket_path, phase, grant_bytes, job_id):

@@ -128,6 +128,8 @@ def issue_split_grant(*, job_id, base_sha, openai_card, claude_card,
         "docker_authorised": False, "github_writes_authorised": False,
         "live_trading_authorised": False, "retries": 0,
     }
+    if development_context is not None:
+        payload["stop_generation"] = json.loads(task)["stop_generation"]
     signature = signing_key.sign(_canonical(payload)).hex()
     grant = {"payload": payload, "signature": signature}
     _write_once(grant_path, _canonical(grant))
@@ -161,12 +163,17 @@ def consume_split_grant(*, grant_bytes, verification_key, expected_job_id,
         raise PermissionError("Provider grant signature or schema invalid") from exc
     task = TASK if development_context is None else encode_development_context(development_context)
     version = 1 if development_context is None else 2
-    if (not isinstance(payload, dict) or set(payload) != {
+    fields = {
         "version", "purpose", "job_id", "base_sha", "task_sha256",
         "models", "request_ids", "reserved_usd", "reserved_gbp",
         "issued_utc", "expires_utc", "docker_authorised",
         "github_writes_authorised", "live_trading_authorised", "retries"
-    } or type(payload["version"]) is not int or payload["version"] != version
+    }
+    if version == 2:
+        fields.add("stop_generation")
+    if (not isinstance(payload, dict) or set(payload) != fields
+        or (version == 2 and payload["stop_generation"] != json.loads(task)["stop_generation"])
+        or type(payload["version"]) is not int or payload["version"] != version
         or payload["purpose"] != "swayz-provider-only-proposal"
         or payload["job_id"] != expected_job_id
         or payload["base_sha"] != expected_base_sha
