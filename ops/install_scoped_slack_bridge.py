@@ -14,9 +14,9 @@ import urllib.request
 
 RELEASE = "4f01e954c5f8f182af4e98e0e1f4060f3ae7c325"
 OLD = "swayz-bridge-slack-completion"
-NEW = "swayz-bridge-slack-approval"
+NEW = "swayz-bridge-slack-approval-v2"
 BASE = "swayz-bridge:approval-base-4f01e95"
-IMAGE = "swayz-bridge:slack-approval-4f01e95"
+IMAGE = "swayz-bridge:slack-approval-4f01e95-v2"
 SOCKET = "/var/run/docker.sock"
 HEALTH = "http://127.0.0.1:18004/health"
 FILES = ("completion_reporting.py", "control.py", "main.py",
@@ -95,10 +95,13 @@ def build(repo, image_id):
         root = Path(directory)
         app = root / "app"
         app.mkdir()
+        app.chmod(0o755)
         for name in FILES:
             payload = command("git", "-C", repo, "show", RELEASE + ":app/" + name)
             compile(payload, name, "exec")
-            (app / name).write_bytes(payload)
+            target = app / name
+            target.write_bytes(payload)
+            target.chmod(0o644)
         (root / "Dockerfile").write_text(f"FROM {BASE}\nCOPY app/ /srv/app/\n")
         docker("image", "tag", image_id, BASE)
         docker("build", "--network", "none", "--pull=false", "-t", IMAGE, str(root), timeout=240)
@@ -135,6 +138,9 @@ def main():
     check_control(OLD)
 
     build(repo, old["Image"])
+    docker("run", "--rm", "--network", "none", "--user", config["User"],
+           "--workdir", config["WorkingDir"], "--entrypoint", "python", IMAGE,
+           "-B", "-c", "from app.main import app")
     if config.get("Hostname") == old["Id"][:12]:
         config["Hostname"] = ""
     config["Image"] = IMAGE
