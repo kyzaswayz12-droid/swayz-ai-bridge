@@ -25,10 +25,10 @@ class RemoteControlClient:
         self.key = key
         self.ca_file = str(path)
 
-    def request(self, action, *, job_id=None, task=None):
-        if action not in ("status", "stop", "job_status", "develop", "stage"):
+    def request(self, action, *, job_id=None, task=None, approval=None):
+        if action not in ("status", "stop", "job_status", "develop", "stage", "approve_label_validator"):
             raise PermissionError("Unsupported control action")
-        if action in ("job_status", "develop", "stage"):
+        if action in ("job_status", "develop", "stage", "approve_label_validator"):
             if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
                 raise ValueError("Invalid job ID")
         elif job_id is not None:
@@ -42,6 +42,12 @@ class RemoteControlClient:
                    "nonce": secrets.token_hex(16), "timestamp": int(time.time())}
         if action in ("develop", "stage"):
             payload["task"] = task.strip()
+        if action == "approve_label_validator":
+            if not isinstance(approval, dict):
+                raise ValueError("Slack approval required")
+            payload["approval"] = approval
+        elif approval is not None:
+            raise ValueError("Unexpected Slack approval")
         body = json.dumps(payload,
                           sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
         signature = hmac.new(self.key, b"SWAYZ-CONTROL-V1\0" + body,
@@ -62,6 +68,6 @@ class RemoteControlClient:
             raise ValueError("Invalid worker job state")
         if action == "develop" and (data.get("job_id") != job_id or data.get("state") != "queued"):
             raise ValueError("Development admission not confirmed")
-        if action == "stage" and (data.get("job_id") != job_id or data.get("state") != "held"):
+        if action in ("stage", "approve_label_validator") and (data.get("job_id") != job_id or data.get("state") != "held"):
             raise ValueError("Held staging not confirmed")
         return data
