@@ -10,9 +10,57 @@ import re
 import sqlite3
 import time
 
-_ACTIONS = {"status", "stop", "job_status", "develop", "stage"}
+from .slack_approval import validate_slack_approval
+
+_ACTIONS = {"status", "stop", "job_status", "develop", "stage", "approve_label_validator"}
 _JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _NONCE = re.compile(r"^[a-f0-9]{32,64}$")
+
+
+def verify_control_request(raw, signature, key):
+    """Verify stored signed bytes without consuming or refreshing the nonce."""
+    if not isinstance(raw, bytes) or len(raw) > 1024 or not isinstance(signature, str):
+        raise ValueError("Invalid request")
+    if not re.fullmatch(r"[a-f0-9]{64}", signature):
+        raise ValueError("Invalid signature format")
+    expected = hmac.new(key, b"SWAYZ-CONTROL-V1\0" + raw, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        raise PermissionError("Invalid request signature")
+    try:
+        data = json.loads(raw)
+    except (UnicodeError, ValueError) as exc:
+        raise ValueError("Invalid request JSON") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("action"), str):
+        raise ValueError("Invalid control schema")
+    fields = {"action", "job_id", "nonce", "timestamp"}
+    if data["action"] in ("develop", "stage"):
+        fields.add("task")
+    if data["action"] == "approve_label_validator":
+        fields.add("approval")
+    if set(data) != fields:
+        raise ValueError("Invalid control schema")
+    if data["action"] not in _ACTIONS:
+        raise PermissionError("Unsupported control action")
+    if data["action"] in ("develop", "stage"):
+        if not isinstance(data["job_id"], str) or not _JOB.fullmatch(data["job_id"]):
+            raise ValueError("Invalid job ID")
+        if not isinstance(data["task"], str) or not 1 <= len(data["task"].strip()) <= 400:
+            raise ValueError("Invalid development task")
+    elif data["action"] == "approve_label_validator":
+        validate_slack_approval(data["job_id"], data["approval"], data["timestamp"])
+    elif data["action"] == "job_status":
+        if not isinstance(data["job_id"], str) or not _JOB.fullmatch(data["job_id"]):
+            raise ValueError("Invalid job ID")
+    elif data["job_id"] is not None:
+        raise ValueError("Unexpected job ID")
+    if not isinstance(data["nonce"], str) or not _NONCE.fullmatch(data["nonce"]):
+        raise ValueError("Invalid nonce")
+    if type(data["timestamp"]) is not int:
+        raise ValueError("Invalid control timestamp")
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    if canonical != raw:
+        raise ValueError("Noncanonical request")
+    return data
 
 
 class ControlAuthenticator:
@@ -27,39 +75,10 @@ class ControlAuthenticator:
         self.db.execute("CREATE TABLE IF NOT EXISTS control_nonces (nonce TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)")
 
     def verify(self, raw, signature, *, now=None):
-        if not isinstance(raw, bytes) or len(raw) > 1024 or not isinstance(signature, str):
-            raise ValueError("Invalid request")
-        if not re.fullmatch(r"[a-f0-9]{64}", signature):
-            raise ValueError("Invalid signature format")
-        expected = hmac.new(self._key, b"SWAYZ-CONTROL-V1\0" + raw, hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(expected, signature):
-            raise PermissionError("Invalid request signature")
-        try:
-            data = json.loads(raw)
-        except (UnicodeError, ValueError) as exc:
-            raise ValueError("Invalid request JSON") from exc
-        if not isinstance(data, dict) or set(data) != ({"action", "job_id", "nonce", "timestamp", "task"} if data.get("action") in ("develop", "stage") else {"action", "job_id", "nonce", "timestamp"}):
-            raise ValueError("Invalid control schema")
-        if data["action"] not in _ACTIONS:
-            raise PermissionError("Unsupported control action")
-        if data["action"] in ("develop", "stage"):
-            if not isinstance(data["job_id"], str) or not _JOB.fullmatch(data["job_id"]):
-                raise ValueError("Invalid job ID")
-            if not isinstance(data["task"], str) or not 1 <= len(data["task"].strip()) <= 400:
-                raise ValueError("Invalid development task")
-        elif data["action"] == "job_status":
-            if not isinstance(data["job_id"], str) or not _JOB.fullmatch(data["job_id"]):
-                raise ValueError("Invalid job ID")
-        elif data["job_id"] is not None:
-            raise ValueError("Unexpected job ID")
-        if not isinstance(data["nonce"], str) or not _NONCE.fullmatch(data["nonce"]):
-            raise ValueError("Invalid nonce")
+        data = verify_control_request(raw, signature, self._key)
         current = int(time.time()) if now is None else int(now)
-        if type(data["timestamp"]) is not int or abs(current - data["timestamp"]) > 60:
+        if abs(current - data["timestamp"]) > 60:
             raise PermissionError("Stale control request")
-        canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
-        if canonical != raw:
-            raise ValueError("Noncanonical request")
         self.db.execute("BEGIN IMMEDIATE")
         try:
             self.db.execute("DELETE FROM control_nonces WHERE seen_at < ?", (current - 3600,))

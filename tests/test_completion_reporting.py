@@ -63,3 +63,22 @@ class CompletionReportingTests(unittest.IsolatedAsyncioTestCase):
             post.assert_awaited_once()
         finally:
             store.close()
+
+    async def test_provider_failure_is_reported_to_original_thread_once(self):
+        for state, message in (
+            ("provider_dispatch_failed", "GPT–Claude provider run failed."),
+            ("review_rejected", "Claude rejected the proposal."),
+            ("snapshot_preparation_failed", "Reviewed test could not be prepared."),
+        ):
+            with self.subTest(state=state):
+                store = Store()
+                try:
+                    job = register_slack_job(store, "C1", "123.2", "123.1")
+                    client = Mock()
+                    client.request.return_value = {"state": state}
+                    post = AsyncMock(return_value=True)
+                    await report_due_jobs(store, "C1", client, post, 1000)
+                    await report_due_jobs(store, "C1", client, post, 1015)
+                    post.assert_awaited_once_with("C1", "123.1", f"Job {job}: {message}")
+                finally:
+                    store.close()

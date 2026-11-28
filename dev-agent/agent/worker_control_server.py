@@ -21,9 +21,15 @@ def main():
     held_db = os.environ.get("SWAYZ_HELD_TASK_DB")
     if held_db and not task_db:
         raise PermissionError("Held staging requires configured development ledgers")
+    approval_db = os.environ.get("SWAYZ_SLACK_APPROVAL_DB")
+    approval_owner = os.environ.get("SWAYZ_SLACK_APPROVAL_OWNER_ID")
+    approval_channel = os.environ.get("SWAYZ_SLACK_APPROVAL_CHANNEL_ID")
+    if any((approval_db, approval_owner, approval_channel)) and not all((approval_db, approval_owner, approval_channel)):
+        raise PermissionError("Slack approval intake requires a database, owner and channel")
     service = WorkerControlService(
         config.replay_db, config.stop_db, config.journal_db, config.auth_key,
-        task_db=task_db, job_db=job_db, held_db=held_db)
+        task_db=task_db, job_db=job_db, held_db=held_db,
+        approval_db=approval_db, approval_owner=approval_owner, approval_channel=approval_channel)
     app = create_control_app(service)
     try:
         uvicorn.run(app, host=config.bind_host, port=config.port,

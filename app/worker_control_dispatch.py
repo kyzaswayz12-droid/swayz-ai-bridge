@@ -5,9 +5,11 @@ The caller must enforce channel/user allowlists and durable deduplication.
 No control service is enabled by importing this module.
 """
 from .control import handle_control_event
+from .completion_reporting import PROVIDER_FAILURE_MESSAGES
 from .core import Ignore, Reply
 from .completion_reporting import slack_job_id
 import logging
+import os
 
 logger = logging.getLogger("swayz.bridge.control")
 
@@ -29,10 +31,27 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
     if operation == "job":
         operation = "job_status"
     try:
-        if operation in ("develop", "stage"):
+        if operation == "approve":
+            if os.environ.get("SWAYZ_SLACK_APPROVAL_INTAKE_ENABLED") != "1":
+                return Reply(action.channel, action.thread_ts, "Slack approval intake is disabled.")
+            event = payload["event"]
+            job_id = slack_job_id(event["channel"], event["ts"])
+            approval = {
+                "channel": event["channel"], "user": event["user"],
+                "event_ts": event["ts"], "thread_ts": action.thread_ts,
+                "scope": "label-validator-v1", "max_usd_cents": 5,
+            }
+            result = remote_client.request("approve_label_validator", job_id=job_id, approval=approval)
+            if (result.get("action"), result.get("job_id"), result.get("state")) != (
+                    "approve_label_validator", job_id, "held"):
+                raise ValueError("Slack approval unconfirmed")
+            message = f"Approval recorded for {job_id}: label-validator, USD 0.05 cap. Held awaiting dispatcher."
+        elif operation in ("develop", "stage"):
             result = remote_client.request(operation, job_id=job_id, task=task)
         else:
             result = remote_client.request(operation, job_id=job_id)
+        if operation == "approve":
+            return Reply(action.channel, action.thread_ts, message)
         if operation == "stop":
             if result.get("action") != "stop" or result.get("stopped") is not True:
                 raise ValueError("Stop unconfirmed")
@@ -52,7 +71,7 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
         else:
             if result.get("action") != "job_status" or result.get("job_id") != job_id:
                 raise ValueError("Job status unconfirmed")
-            if result.get("state") not in ("not_found", "held", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked"):
+            if result.get("state") not in ({"not_found", "held", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked"} | PROVIDER_FAILURE_MESSAGES.keys()):
                 raise ValueError("Invalid job state")
             message = "Job " + job_id + ": " + result["state"]
     except Exception as exc:

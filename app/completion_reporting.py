@@ -11,7 +11,13 @@ from .core import Settings, Store
 
 
 logger = logging.getLogger("swayz.bridge.completion")
-_TERMINAL = frozenset({"passed", "failed", "blocked"})
+PROVIDER_FAILURE_MESSAGES = {
+    "provider_dispatch_failed": "GPT–Claude provider run failed.",
+    "review_rejected": "Claude rejected the proposal.",
+    "snapshot_preparation_failed": "Reviewed test could not be prepared.",
+    "offline_dispatch_failed": "Offline execution could not be completed.",
+}
+_TERMINAL = frozenset({"passed", "failed", "blocked"}) | PROVIDER_FAILURE_MESSAGES.keys()
 _SLACK_TS = re.compile(r"[0-9]{1,15}\.[0-9]{1,9}")
 
 
@@ -40,7 +46,10 @@ async def report_due_jobs(store, channel, client, post_message, now):
             continue
         verified = result.get("cleanup_verified")
         cleanup = "verified" if verified is True else "unverified" if verified is False else "unavailable"
-        message = f"Job {job_id}: {state}. Cleanup: {cleanup}."
+        if state in PROVIDER_FAILURE_MESSAGES:
+            message = f"Job {job_id}: {PROVIDER_FAILURE_MESSAGES[state]}"
+        else:
+            message = f"Job {job_id}: {state}. Cleanup: {cleanup}."
         # Keep a durable claim across an ambiguous Slack delivery. A restart or
         # another poll must not repost a message Slack might already have accepted.
         if await post_message(channel, thread_ts, message):

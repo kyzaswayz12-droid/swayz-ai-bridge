@@ -11,7 +11,7 @@ from .restricted_dispatch import dispatch_prepared_offline_job
 def run_one_supervised_handoff(*, job_id, commit_sha, manifest_sha256,
         snapshot, snapshot_root, expected_hashes, image_digest, approved_images,
         queue_db, job_db, journal_db, stop_db, signing_key_file,
-        request_directory, now=None):
+        request_directory, now=None, scoped=False):
     if os.geteuid() != 0:
         raise PermissionError("Root operator required")
     if Path(request_directory) != Path("/var/lib/swayz-executor/requests"):
@@ -23,7 +23,7 @@ def run_one_supervised_handoff(*, job_id, commit_sha, manifest_sha256,
         approved_images=approved_images, queue_db=queue_db, job_db=job_db,
         journal_db=journal_db, stop_db=stop_db,
         signing_key_file=signing_key_file,
-        request_directory=request_directory, now=now)
+        request_directory=request_directory, now=now, scoped=scoped)
     if Path(request_path) != Path(request_directory) / (job_id + ".json"):
         raise PermissionError("Unexpected prepared request")
     # Fail closed on any exception. Never remove the signed request and
@@ -31,4 +31,4 @@ def run_one_supervised_handoff(*, job_id, commit_sha, manifest_sha256,
     return dispatch_prepared_offline_job(
         job_id=job_id, snapshot=snapshot, snapshot_root=snapshot_root,
         expected_hashes=expected_hashes, signing_key_path=signing_key_file,
-        stop_db=stop_db)
+        stop_db=stop_db, scoped_manifest=manifest_sha256 if scoped else None)

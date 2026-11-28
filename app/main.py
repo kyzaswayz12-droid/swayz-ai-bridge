@@ -187,7 +187,10 @@ async def slack_events(request: Request, background_tasks: BackgroundTasks):
             if isinstance(event, dict) and isinstance(event.get("text"), str) and event["text"].strip().lower().startswith("swayz "):
                 validated = dispatch_bridge_control(payload, settings, store, now)
                 if isinstance(validated, Reply):
-                    if completion_reporting_enabled() and event["text"].split()[1].lower() == "stage":
+                    operation = event["text"].split()[1].lower()
+                    if (completion_reporting_enabled()
+                            and (operation == "stage" or (operation == "approve"
+                                 and os.environ.get("SWAYZ_SLACK_APPROVAL_INTAKE_ENABLED") == "1"))):
                         register_slack_job(store, validated.channel, event["ts"], validated.thread_ts)
                     background_tasks.add_task(process_worker_control, payload, settings, store, now, validated)
                 return {"ok": True}

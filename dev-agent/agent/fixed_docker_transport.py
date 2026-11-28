@@ -5,13 +5,14 @@ validating signed provenance, journal admission, budget, stop and fixed plan.
 The caller must not expose this transport to untrusted Python code.
 """
 import subprocess
+import time
 from .worker_lifecycle import WorkerLifecycle, plan_worker_lifecycle
 
 
 class FixedDockerTransport:
     """Execute only the three fixed commands for a single validated lifecycle."""
 
-    def __init__(self, plan: WorkerLifecycle, *, require_running):
+    def __init__(self, plan: WorkerLifecycle, *, require_running, monitor_stop=False):
         if not callable(require_running):
             raise PermissionError("Authoritative stop check required")
         if not isinstance(plan, WorkerLifecycle) or plan.executes:
@@ -34,6 +35,7 @@ class FixedDockerTransport:
             raise PermissionError("Docker command differs from fixed policy")
         self.plan = plan
         self.require_running = require_running
+        self.monitor_stop = monitor_stop
         self._run_attempted = False
         self.allowed = (plan.run_argv, plan.kill_argv, plan.inspect_argv)
 
@@ -51,11 +53,36 @@ class FixedDockerTransport:
             # The stop check is mandatory immediately before the only run.
             self.require_running()
             self._run_attempted = True
+            if self.monitor_stop:
+                return self._run_with_stop_monitor(argv, timeout)
         elif not self._run_attempted:
             raise PermissionError("Cleanup commands require a prior run attempt")
         return subprocess.run(
             argv, capture_output=True, text=True, timeout=timeout,
             check=False, stdin=subprocess.DEVNULL)
+
+    def _run_with_stop_monitor(self, argv, timeout):
+        deadline = time.monotonic() + timeout
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as process:
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    try:
+                        stdout, stderr = process.communicate(timeout=min(remaining, 0.5))
+                    except subprocess.TimeoutExpired:
+                        self.require_running()
+                        continue
+                    self.require_running()
+                    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+            except (PermissionError, subprocess.TimeoutExpired) as exc:
+                process.kill()
+                if isinstance(exc, PermissionError):
+                    # The lifecycle adapter still kills and verifies the container.
+                    raise subprocess.SubprocessError("Scoped Docker run stopped") from exc
+                raise
 
     def daemon_healthy(self):
         """Probe Docker separately; never treat an inspect error as proof."""
