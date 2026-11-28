@@ -80,12 +80,12 @@ def admit_supervised_smoke(job_id):
         journal.close()
 
 
-def admit_held_task(job_id):
+def admit_held_task(job_id, *, scoped_manifest=None):
     """Promote exactly the approved Slack task, then claim and journal it."""
     promote_held_task(
         held_db="/var/lib/swayzcontrol/held/tasks.db",
         executable_db=QUEUE, job_db=JOBS, stop_db=STOP,
-        job_id=job_id, operator_approved=True,
+        job_id=job_id, operator_approved=True, scoped_manifest=scoped_manifest,
     )
     queue = DevelopmentTaskQueue(QUEUE)
     if not queue.claim(job_id):

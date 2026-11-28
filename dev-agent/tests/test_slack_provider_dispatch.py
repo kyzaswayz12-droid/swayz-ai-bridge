@@ -99,3 +99,29 @@ class SlackProviderDispatchTests(unittest.TestCase):
         )
         prepare.assert_not_called()
         self.assertEqual(result["state"], "review_rejected")
+
+    def test_offline_run_uses_the_exact_prepared_snapshot(self):
+        approval = self.lookup()
+        prepared = {"job_id": self.job, "proposal_sha256": self.digest,
+                    "state": "awaiting_operator_approval", "metadata": "/root/test.json"}
+        run = Mock(return_value={"state": "passed", "cleanup_verified": True})
+        prepare = Mock(return_value=prepared)
+        outcome = dispatch_once(
+            approval, claims=self.claims, prepare_reviewed=prepare, execute_reviewed=run,
+            run_provider=lambda a: dict(job_id=a.provider_job, state="operator_review_required", provider_calls=2,
+                                        docker_executed=False, github_writes=0, proposal_sha256=self.digest),
+        )
+        run.assert_called_once_with(approval, prepared)
+        self.assertEqual((outcome["state"], outcome["cleanup_verified"]), ("passed", True))
+        self.assertIsNone(self.lookup())
+
+    def test_rejection_does_not_run_the_offline_executor(self):
+        approval = self.lookup()
+        run = Mock()
+        outcome = dispatch_once(
+            approval, claims=self.claims, prepare_reviewed=Mock(), execute_reviewed=run,
+            run_provider=lambda a: dict(job_id=a.provider_job, state="review_rejected", provider_calls=2,
+                                        docker_executed=False, github_writes=0, proposal_sha256=self.digest),
+        )
+        run.assert_not_called()
+        self.assertEqual(outcome["state"], "review_rejected")

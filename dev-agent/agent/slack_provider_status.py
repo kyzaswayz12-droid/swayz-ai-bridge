@@ -7,7 +7,7 @@ from .slack_provider_dispatch import SLACK_JOB, _publish_once
 
 
 STATUS_DIR = Path("/var/lib/swayz-slack-provider-status")
-FAILURES = frozenset({"provider_dispatch_failed", "review_rejected", "snapshot_preparation_failed"})
+FAILURES = frozenset({"provider_dispatch_failed", "review_rejected", "snapshot_preparation_failed", "offline_dispatch_failed"})
 
 
 def _status_path(job_id):

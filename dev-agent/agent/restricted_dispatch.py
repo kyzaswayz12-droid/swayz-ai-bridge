@@ -15,7 +15,7 @@ _JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 def dispatch_prepared_offline_job(*, job_id, snapshot, snapshot_root,
                                   expected_hashes, signing_key_path, stop_db,
-                                  execute=run_prepared_generated_job):
+                                  execute=run_prepared_generated_job, scoped_manifest=None):
     if os.geteuid() != 0:
         raise PermissionError("Privileged operator required")
     if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
@@ -25,7 +25,11 @@ def dispatch_prepared_offline_job(*, job_id, snapshot, snapshot_root,
         if getattr(execute, "swayz_test_double", False) is not True:
             raise PermissionError("Executor substitution forbidden")
     guard = PersistentStopGuard(stop_db)
-    guard.require_running()
+
+    def require_running():
+        guard.require_running(job_id=job_id, manifest=scoped_manifest, scoped_only=scoped_manifest is not None)
+
+    require_running()
     root = Path(snapshot_root)
     snap = Path(snapshot)
     if not root.is_absolute() or root.is_symlink() or snap != root / job_id:
@@ -33,8 +37,8 @@ def dispatch_prepared_offline_job(*, job_id, snapshot, snapshot_root,
     result = execute(job_id=job_id, snapshot=str(snap),
                      snapshot_root=str(root), expected_hashes=expected_hashes,
                      signing_key_path=signing_key_path,
-                     require_running=guard.require_running)
+                     require_running=require_running)
     if not isinstance(result, dict) or result.get("state") != "passed" or result.get("cleanup_verified") is not True:
         return {"state": "blocked", "cleanup_verified": False}
-    guard.require_running()
+    require_running()
     return {"state": "passed", "cleanup_verified": True}

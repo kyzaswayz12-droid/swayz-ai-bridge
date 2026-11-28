@@ -25,7 +25,7 @@ class ProviderDispatch:
     expires_at: int
 
 
-def find_approval(database, *, key, owner, channel, claims, now):
+def find_approval(database, *, key, owner, channel, claims, now, armed_at=0):
     """Find a fresh authenticated approval. Invalid and spent receipts are ignored."""
     with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute(
@@ -46,7 +46,7 @@ def find_approval(database, *, key, owner, channel, claims, now):
         event_at = int(approval["event_ts"].split(".", 1)[0])
         if (approval["user"], approval["channel"]) != (owner, channel):
             continue
-        if request["timestamp"] > now or not 0 <= now - event_at <= APPROVAL_TTL_SECONDS:
+        if event_at < armed_at or request["timestamp"] > now or not 0 <= now - event_at <= APPROVAL_TTL_SECONDS:
             continue
         day = datetime.fromtimestamp(event_at, timezone.utc).strftime("%Y%m%d")
         # Keep the provider identifier within the existing reviewed snapshot grammar.
@@ -75,7 +75,7 @@ def _publish_once(directory, name, data, *, mode=0o600):
         os.unlink(temporary)
 
 
-def dispatch_once(approval, *, claims, run_provider, prepare_reviewed):
+def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_reviewed=None):
     """Persist the claim before side effects and never rerun an uncertain attempt."""
     context = {
         "slack_job": approval.slack_job, "provider_job": approval.provider_job,
@@ -107,6 +107,16 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed):
         except Exception as exc:
             _publish_once(claims, approval.slack_job + ".result.json",
                           {**outcome, "state": "snapshot_preparation_failed", "error": type(exc).__name__})
+            raise
+    if outcome["state"] == "snapshot_ready" and execute_reviewed is not None:
+        try:
+            execution = execute_reviewed(approval, prepared)
+            if execution != {"state": "passed", "cleanup_verified": True}:
+                raise PermissionError("Offline dispatch did not pass with verified cleanup")
+            outcome.update(execution)
+        except Exception as exc:
+            _publish_once(claims, approval.slack_job + ".result.json",
+                          {**outcome, "state": "offline_dispatch_failed", "error": type(exc).__name__})
             raise
     _publish_once(claims, approval.slack_job + ".result.json", outcome)
     return outcome

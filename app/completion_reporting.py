@@ -15,6 +15,7 @@ PROVIDER_FAILURE_MESSAGES = {
     "provider_dispatch_failed": "GPT–Claude provider run failed.",
     "review_rejected": "Claude rejected the proposal.",
     "snapshot_preparation_failed": "Reviewed test could not be prepared.",
+    "offline_dispatch_failed": "Offline execution could not be completed.",
 }
 _TERMINAL = frozenset({"passed", "failed", "blocked"}) | PROVIDER_FAILURE_MESSAGES.keys()
 _SLACK_TS = re.compile(r"[0-9]{1,15}\.[0-9]{1,9}")

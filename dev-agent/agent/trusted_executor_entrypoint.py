@@ -55,6 +55,10 @@ def main(argv=None):
         raise PermissionError("Invalid executor configuration")
     verify_executor_ledger(config["job_db"], "job")
     verify_executor_ledger(config["budget_db"], "budget")
+    scoped = request.pop("scoped", False)
+    if (type(scoped) is not bool or scoped and (request.get("provider") != "none"
+                                               or request.get("request_id") is not None)):
+        raise PermissionError("Scoped requests must be offline")
     if set(request) != {"job_id", "request_id", "provider", "raw_hex", "signature",
                         "expected_manifest", "expected_commit_sha", "snapshot",
                         "snapshot_root", "expected_hashes", "image_digest", "now"}:
@@ -72,7 +76,7 @@ def main(argv=None):
         raise PermissionError("Invalid approved image list")
     result = run_operator_supervised_worker(
         job_id=request["job_id"], journal_path=JOURNAL,
-        server_control_db=STOP, job_db=config["job_db"],
+        server_control_db=STOP, job_db=config["job_db"], scoped=scoped is True,
         budget_db=config["budget_db"], request_id=request["request_id"],
         provider=request["provider"], now=datetime.fromisoformat(request["now"]),
         raw=bytes.fromhex(request["raw_hex"]), signature=request["signature"],

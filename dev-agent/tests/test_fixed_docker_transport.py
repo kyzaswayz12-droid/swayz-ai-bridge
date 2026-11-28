@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from agent.worker_lifecycle import plan_worker_lifecycle
 from agent.fixed_docker_transport import FixedDockerTransport
@@ -57,3 +57,14 @@ class FixedDockerTransportTests(unittest.TestCase):
         plan = plan_worker_lifecycle("job1", DIGEST)
         with self.assertRaises(PermissionError):
             FixedDockerTransport(plan, require_running=lambda: None)
+
+    @patch("agent.fixed_docker_transport.subprocess.Popen")
+    def test_scoped_revocation_interrupts_active_docker_client(self, popen):
+        process = popen.return_value.__enter__.return_value
+        process.communicate.side_effect = subprocess.TimeoutExpired("docker", 0.5)
+        guard = Mock(side_effect=[None, PermissionError("revoked")])
+        transport = FixedDockerTransport(self.plan, require_running=guard, monitor_stop=True)
+        with self.assertRaises(subprocess.SubprocessError):
+            transport(list(self.plan.run_argv), capture_output=True, text=True, timeout=120, check=False)
+        process.kill.assert_called_once()
+        self.assertEqual(guard.call_count, 2)

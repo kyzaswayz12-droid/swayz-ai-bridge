@@ -16,7 +16,7 @@ _JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def promote_held_task(*, held_db, executable_db, job_db, stop_db, job_id,
-                      now=None, operator_approved=False):
+                      now=None, operator_approved=False, scoped_manifest=None):
     if os.geteuid() != 0 or operator_approved is not True:
         raise PermissionError("Authenticated root operator approval required")
     if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
@@ -33,7 +33,8 @@ def promote_held_task(*, held_db, executable_db, job_db, stop_db, job_id,
     # A held task cannot be used to release the stop. Admission requires it
     # to have been opened through the separately authenticated operator process.
     from .persistent_stop_guard import PersistentStopGuard
-    PersistentStopGuard(str(paths[3])).require_running()
+    PersistentStopGuard(str(paths[3])).require_running(
+        job_id=job_id, manifest=scoped_manifest, scoped_only=scoped_manifest is not None)
     with sqlite3.connect(f"file:{paths[0]}?mode=ro", uri=True) as db:
         columns = {r[1] for r in db.execute("PRAGMA table_info(held_tasks)")}
         if columns != {"job_id", "day_utc", "task", "state"}:
@@ -51,7 +52,7 @@ def promote_held_task(*, held_db, executable_db, job_db, stop_db, job_id,
     # A failure after quota admission deliberately retains its quota slot.
     submit_verified_task(
         db_path=str(paths[1]), job_db=str(paths[2]), control_db=str(paths[3]),
-        job_id=job_id, task=task, now=now,
+        job_id=job_id, task=task, now=now, scoped_manifest=scoped_manifest,
     )
     # Do not delete the original audit record: its job ID can never be
     # admitted twice because the admission ledger and queue reject duplicates.

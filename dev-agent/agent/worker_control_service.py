@@ -73,8 +73,9 @@ class WorkerControlService:
                     state = held[0]
             if state == "not_found" and self.approvals is not None and self.approvals.contains(request["job_id"]):
                 state = "held"
-            if self.approvals is not None and self.approvals.contains(request["job_id"]):
-                state = read_failure(request["job_id"]) or state
+            if state not in ("passed", "failed", "blocked") and self.approvals is not None:
+                if self.approvals.contains(request["job_id"]):
+                    state = read_failure(request["job_id"]) or state
             result = {"action": "job_status", "job_id": request["job_id"], "state": state}
             # The supervised worker records a pass with exit code 0 only after cleanup.
             if record is not None and record[:2] == ("passed", 0):
