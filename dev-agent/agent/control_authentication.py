@@ -10,7 +10,9 @@ import re
 import sqlite3
 import time
 
-_ACTIONS = {"status", "stop", "job_status", "develop", "stage"}
+from .slack_approval import validate_slack_approval
+
+_ACTIONS = {"status", "stop", "job_status", "develop", "stage", "approve_label_validator"}
 _JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _NONCE = re.compile(r"^[a-f0-9]{32,64}$")
 
@@ -38,7 +40,14 @@ class ControlAuthenticator:
             data = json.loads(raw)
         except (UnicodeError, ValueError) as exc:
             raise ValueError("Invalid request JSON") from exc
-        if not isinstance(data, dict) or set(data) != ({"action", "job_id", "nonce", "timestamp", "task"} if data.get("action") in ("develop", "stage") else {"action", "job_id", "nonce", "timestamp"}):
+        if not isinstance(data, dict) or not isinstance(data.get("action"), str):
+            raise ValueError("Invalid control schema")
+        fields = {"action", "job_id", "nonce", "timestamp"}
+        if data["action"] in ("develop", "stage"):
+            fields.add("task")
+        if data["action"] == "approve_label_validator":
+            fields.add("approval")
+        if set(data) != fields:
             raise ValueError("Invalid control schema")
         if data["action"] not in _ACTIONS:
             raise PermissionError("Unsupported control action")
@@ -47,6 +56,8 @@ class ControlAuthenticator:
                 raise ValueError("Invalid job ID")
             if not isinstance(data["task"], str) or not 1 <= len(data["task"].strip()) <= 400:
                 raise ValueError("Invalid development task")
+        elif data["action"] == "approve_label_validator":
+            validate_slack_approval(data["job_id"], data["approval"], data["timestamp"])
         elif data["action"] == "job_status":
             if not isinstance(data["job_id"], str) or not _JOB.fullmatch(data["job_id"]):
                 raise ValueError("Invalid job ID")
