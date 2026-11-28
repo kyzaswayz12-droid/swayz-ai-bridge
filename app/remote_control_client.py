@@ -1,5 +1,6 @@
 """Bridge-local TLS authenticated control client. No Docker privileges."""
 import hashlib
+from .completion_reporting import PROVIDER_FAILURE_MESSAGES
 import hmac
 import json
 import re
@@ -64,7 +65,7 @@ class RemoteControlClient:
         if action in ("status", "stop") and type(data.get("stopped")) is not bool:
             raise ValueError("Invalid worker stop state")
         if action == "job_status" and (data.get("job_id") != job_id or
-                                       data.get("state") not in ("not_found", "held", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked")):
+                                       data.get("state") not in ({"not_found", "held", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked"} | PROVIDER_FAILURE_MESSAGES.keys())):
             raise ValueError("Invalid worker job state")
         if action == "develop" and (data.get("job_id") != job_id or data.get("state") != "queued"):
             raise ValueError("Development admission not confirmed")

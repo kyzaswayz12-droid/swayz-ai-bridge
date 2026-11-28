@@ -56,13 +56,14 @@ def find_approval(database, *, key, owner, channel, claims, now):
     return None
 
 
-def _publish_once(directory, name, data):
+def _publish_once(directory, name, data, *, mode=0o600):
     path = Path(directory)
     fd, temporary = tempfile.mkstemp(prefix=".slack-provider-", dir=path)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(data, stream, sort_keys=True)
             stream.flush()
+            os.fchmod(stream.fileno(), mode)
             os.fsync(stream.fileno())
         os.link(temporary, path / name)
         directory_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)

@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.protected_admission_writer import require_engaged_stop
 from agent.slack_provider_dispatch import dispatch_once, find_approval
+from agent.slack_provider_status import FAILURES, publish_failure
 from swayz_one_shot_window import CONFIG, QUEUE, protected_json
 from swayz_prepare_reviewed_provider_job import HELD_DB, prepare
 
@@ -142,10 +143,17 @@ def main():
         approval = find_approval(policy["approval_db"], key=key, owner=policy["owner"],
                                  channel=policy["channel"], claims=CLAIMS, now=int(time.time()))
         if approval is not None:
-            outcome = dispatch_once(
-                approval, claims=CLAIMS, run_provider=lambda a: run_provider(a, policy),
-                prepare_reviewed=lambda a, digest: prepare_snapshot(a, digest, policy),
-            )
+            result_path = CLAIMS / (approval.slack_job + ".result.json")
+            try:
+                outcome = dispatch_once(
+                    approval, claims=CLAIMS, run_provider=lambda a: run_provider(a, policy),
+                    prepare_reviewed=lambda a, digest: prepare_snapshot(a, digest, policy),
+                )
+            finally:
+                if result_path.is_file():
+                    state = protected_json(result_path)["state"]
+                    if state in FAILURES:
+                        publish_failure(approval.slack_job, state)
             print(json.dumps(outcome, sort_keys=True))
 
 
