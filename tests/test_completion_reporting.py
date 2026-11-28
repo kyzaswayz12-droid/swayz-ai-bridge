@@ -1,0 +1,65 @@
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+from app.completion_reporting import register_slack_job, report_due_jobs
+from app.core import Store
+
+
+class CompletionReportingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_held_job_reports_once_to_original_thread_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = str(Path(directory) / "bridge.sqlite3")
+            store = Store(db)
+            channel, event_ts, thread_ts = "C1", "123.2", "123.1"
+            job_id = register_slack_job(store, channel, event_ts, thread_ts)
+            client = Mock()
+            client.request.side_effect = [
+                {"state": "held"},
+                {"state": "passed", "cleanup_verified": True},
+            ]
+            post = AsyncMock(return_value=True)
+            try:
+                await report_due_jobs(store, channel, client, post, 1000)
+                post.assert_not_awaited()
+                await report_due_jobs(store, channel, client, post, 1015)
+            finally:
+                store.close()
+            reopened = Store(db)
+            try:
+                register_slack_job(reopened, channel, event_ts, thread_ts)
+                await report_due_jobs(reopened, channel, client, post, 1030)
+            finally:
+                reopened.close()
+            post.assert_awaited_once_with(channel, thread_ts, f"Job {job_id}: passed. Cleanup: verified.")
+
+    async def test_ambiguous_delivery_stays_claimed(self):
+        store = Store()
+        try:
+            register_slack_job(store, "C1", "123.1", "123.1")
+            client = Mock()
+            client.request.return_value = {"state": "blocked"}
+            post = AsyncMock(return_value=False)
+            await report_due_jobs(store, "C1", client, post, 1000)
+            await report_due_jobs(store, "C1", client, post, 1015)
+            post.assert_awaited_once()
+            self.assertIn("Cleanup: unavailable.", post.call_args.args[2])
+        finally:
+            store.close()
+
+    async def test_concurrent_polls_only_post_once(self):
+        store = Store()
+        try:
+            register_slack_job(store, "C1", "123.1", "123.1")
+            client = Mock()
+            client.request.return_value = {"state": "passed"}
+            post = AsyncMock(return_value=True)
+            await asyncio.gather(
+                report_due_jobs(store, "C1", client, post, 1000),
+                report_due_jobs(store, "C1", client, post, 1000),
+            )
+            post.assert_awaited_once()
+        finally:
+            store.close()
