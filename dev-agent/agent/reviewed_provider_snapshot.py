@@ -6,6 +6,7 @@ import re
 import stat
 
 from .change_plan import SHA40, SHA64, validate_change_plan
+from .development_provider_context import context_digest, encode_development_context, validate_development_proposal
 from .providers import anthropic_response, openai_response
 from .review_validation import validate_review
 
@@ -40,7 +41,8 @@ def _provider_response(directory_fd, filename, owner_uid):
     return raw
 
 
-def load_reviewed_plan(directory_fd, *, owner_uid, provider_job, base_sha, reviewed_digest):
+def load_reviewed_plan(directory_fd, *, owner_uid, provider_job, base_sha, reviewed_digest,
+                       development_context=None):
     """Validate exports as data and require an independently supplied digest."""
     if (not PROVIDER_JOB.fullmatch(provider_job) or not SHA40.fullmatch(base_sha)
             or not SHA64.fullmatch(reviewed_digest)):
@@ -62,7 +64,12 @@ def load_reviewed_plan(directory_fd, *, owner_uid, provider_job, base_sha, revie
     plan = validate_change_plan(
         json.dumps(proposal), approved_base_sha=base_sha, approved_proposal_sha256=digest,
     )
-    if (plan.branch != "agent/job-label-validator-tests" or len(plan.changes) != 1
+    context_hash = None
+    if development_context is not None:
+        encoded_context = encode_development_context(development_context)
+        validate_development_proposal(plan, encoded_context)
+        context_hash = context_digest(encoded_context)
+    elif (plan.branch != "agent/job-label-validator-tests" or len(plan.changes) != 1
             or plan.changes[0].path != "tests/test_job_label.py"):
         raise PermissionError("Only the reviewed standalone label-validator test is supported")
     review = validate_review(anthropic_response(
@@ -75,6 +82,7 @@ def load_reviewed_plan(directory_fd, *, owner_uid, provider_job, base_sha, revie
             or result.get("proposal_sha256") != digest
             or result.get("findings") != list(review.findings)
             or result.get("simulated") is not False
-            or result.get("execution_authorised") is not False):
+            or result.get("execution_authorised") is not False
+            or result.get("development_context_sha256") != context_hash):
         raise PermissionError("Provider review and result do not authorise preparation")
     return plan

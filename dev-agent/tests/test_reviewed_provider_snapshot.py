@@ -99,3 +99,33 @@ class ReviewedProviderSnapshotTests(unittest.TestCase):
         checkpoint.symlink_to(renamed)
         with self.assertRaises(OSError):
             self.load_plan()
+
+    def test_development_review_requires_the_exact_context_and_file_scope(self):
+        from agent.development_provider_context import context_digest, encode_development_context
+
+        context = {
+            "description": "Add tests for the paper ledger",
+            "receipt_sha256": "c" * 64,
+            "source_files": {"trading/risk.py": "limit = 5\n"},
+            "editable_files": ["tests/test_paper_ledger.py"],
+        }
+        self.proposal["branch"] = "agent/paper-ledger-tests"
+        self.proposal["changes"][0]["path"] = "tests/test_paper_ledger.py"
+        canonical = json.dumps(
+            {key: value for key, value in self.proposal.items() if key != "proposal_sha256"},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+        ).encode("ascii")
+        self.digest = hashlib.sha256(canonical).hexdigest()
+        self.save_openai()
+        self.save_claude()
+        self.save("result", dict(job_id=self.job, proposal_sha256=self.digest,
+                                 state="operator_review_required", approved=True,
+                                 findings=["Tests reviewed."], simulated=False, execution_authorised=False,
+                                 development_context_sha256=context_digest(encode_development_context(context))))
+        args = dict(owner_uid=os.geteuid(), provider_job=self.job, base_sha=self.base, reviewed_digest=self.digest)
+        plan = load_reviewed_plan(self.fd, development_context=context, **args)
+        self.assertEqual(plan.changes[0].path, "tests/test_paper_ledger.py")
+        with self.assertRaises(PermissionError):
+            load_reviewed_plan(self.fd, development_context={**context, "description": "Edit code"}, **args)
+        with self.assertRaises(PermissionError):
+            load_reviewed_plan(self.fd, development_context={**context, "editable_files": ["trading/risk.py"]}, **args)

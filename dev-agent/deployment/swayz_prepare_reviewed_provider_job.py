@@ -12,6 +12,9 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from agent.development_provider_context import (
+    context_digest, encode_development_context, validate_development_paths,
+)
 from agent.reviewed_provider_snapshot import SLACK_JOB, load_reviewed_plan
 from agent.snapshot_reverification import verify_snapshot_before_execution
 from agent.worker_snapshot import prepare_readonly_snapshot
@@ -40,7 +43,7 @@ def open_checkpoint_dir(path, owner_uid):
         os.close(fd)
 
 
-def prepare(args):
+def prepare(args, *, development_context=None, baseline_files=None):
     if os.geteuid() != 0 or not SLACK_JOB.fullmatch(args.job):
         raise PermissionError("Root operator and held Slack job required")
     task = f"Run reviewed provider test {args.provider_job} {args.reviewed_digest}"
@@ -56,7 +59,8 @@ def prepare(args):
     provider_fd = open_checkpoint_dir(RESULTS, uid)
     try:
         plan = load_reviewed_plan(provider_fd, owner_uid=uid, provider_job=args.provider_job,
-                                  base_sha=args.base_sha, reviewed_digest=args.reviewed_digest)
+                                  base_sha=args.base_sha, reviewed_digest=args.reviewed_digest,
+                                  development_context=development_context)
     finally:
         os.close(provider_fd)
 
@@ -74,19 +78,34 @@ def prepare(args):
     metadata = METADATA_ROOT / (args.job + ".metadata.json")
     if os.path.lexists(snapshot) or os.path.lexists(metadata):
         raise FileExistsError("Job artefacts already exist")
-    change = plan.changes[0]
-    code = change.content.encode("utf-8")
-    expected = {change.path: hashlib.sha256(code).hexdigest()}
-    manifest = {"provider_job": args.provider_job, "proposal_sha256": plan.proposal_sha256,
-                "expected_hashes": expected}
+    manifest = {"provider_job": args.provider_job, "proposal_sha256": plan.proposal_sha256}
+    if development_context is None:
+        if baseline_files is not None:
+            raise PermissionError("Baseline files require approved development context")
+        approved_files = {}
+    else:
+        encoded = encode_development_context(development_context)
+        if not isinstance(baseline_files, dict) or any(
+                not isinstance(content, bytes) for content in baseline_files.values()):
+            raise PermissionError("Pinned baseline files are required")
+        validate_development_paths(baseline_files)
+        if any(baseline_files.get(path) != content.encode("utf-8")
+               for path, content in development_context["source_files"].items()):
+            raise PermissionError("Provider context differs from the pinned baseline")
+        approved_files = dict(baseline_files)
+        manifest["development_context_sha256"] = context_digest(encoded)
+    approved_files.update({change.path: change.content.encode("utf-8") for change in plan.changes})
+    expected = {path: hashlib.sha256(content).hexdigest() for path, content in approved_files.items()}
+    manifest["expected_hashes"] = expected
     manifest_sha = hashlib.sha256(
         json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("ascii")
     ).hexdigest()
     with tempfile.TemporaryDirectory(prefix=".reviewed-provider-", dir=SNAPSHOT_ROOT) as temporary:
         source = Path(temporary)
-        target = source / change.path
-        target.parent.mkdir()
-        target.write_bytes(code)
+        for path, code in approved_files.items():
+            target = source / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(code)
         prepare_readonly_snapshot(str(source), str(snapshot), expected_files=expected)
     verify_snapshot_before_execution(str(snapshot), expected)
 

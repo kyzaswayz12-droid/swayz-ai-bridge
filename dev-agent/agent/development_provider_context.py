@@ -1,0 +1,57 @@
+"""Canonical input and file scope for a Slack-approved offline development job."""
+import hashlib
+import json
+from pathlib import PurePosixPath
+import re
+
+from .change_plan import BLOCKED, PATH, SHA64
+from .collaboration_cost_preview import MAX_TASK_BYTES
+
+
+_FIELDS = {"description", "receipt_sha256", "source_files", "editable_files"}
+
+
+def validate_development_paths(paths):
+    for path in paths:
+        if not isinstance(path, str) or len(path) > 180 or not PATH.fullmatch(path):
+            raise ValueError("Invalid development context path")
+        parsed = PurePosixPath(path)
+        if (parsed.is_absolute() or str(parsed) != path or parsed.suffix != ".py"
+                or ".." in parsed.parts or any(part.startswith(".") for part in parsed.parts)
+                or path.startswith(BLOCKED)):
+            raise ValueError("Development context requires repository Python paths")
+
+
+def encode_development_context(context):
+    if not isinstance(context, dict) or set(context) != _FIELDS:
+        raise ValueError("Invalid development context schema")
+    task = context["description"]
+    receipt = context["receipt_sha256"]
+    sources = context["source_files"]
+    editable = context["editable_files"]
+    if (not isinstance(task, str) or not 1 <= len(task) <= 400 or task.strip() != task
+            or not isinstance(receipt, str) or not SHA64.fullmatch(receipt)
+            or not isinstance(sources, dict) or not 1 <= len(sources) <= 12
+            or not isinstance(editable, list) or not 1 <= len(editable) <= 12
+            or any(not isinstance(source, str) for source in sources.values())):
+        raise ValueError("Invalid development context")
+    validate_development_paths(sources)
+    validate_development_paths(editable)
+    if len(set(editable)) != len(editable):
+        raise ValueError("Duplicate editable path")
+    encoded = json.dumps({**context, "editable_files": sorted(editable)},
+                         sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    if len(encoded.encode("ascii")) > MAX_TASK_BYTES:
+        raise ValueError("Development context exceeds the provider input allowance")
+    return encoded
+
+
+def context_digest(encoded):
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def validate_development_proposal(plan, encoded_context):
+    """Apply the same file scope before review and before snapshot preparation."""
+    editable = set(json.loads(encoded_context)["editable_files"])
+    if any(change.path not in editable for change in plan.changes):
+        raise PermissionError("Proposal changes a file outside the approved scope")
