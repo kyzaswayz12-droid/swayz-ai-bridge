@@ -12,7 +12,7 @@ import time
 
 from .slack_approval import validate_slack_approval
 
-_ACTIONS = {"status", "stop", "job_status", "develop", "stage", "approve_label_validator"}
+_ACTIONS = {"status", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development"}
 _JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _NONCE = re.compile(r"^[a-f0-9]{32,64}$")
 
@@ -35,7 +35,7 @@ def verify_control_request(raw, signature, key):
     fields = {"action", "job_id", "nonce", "timestamp"}
     if data["action"] in ("develop", "stage"):
         fields.add("task")
-    if data["action"] == "approve_label_validator":
+    if data["action"] in ("approve_label_validator", "approve_development"):
         fields.add("approval")
     if set(data) != fields:
         raise ValueError("Invalid control schema")
@@ -46,8 +46,9 @@ def verify_control_request(raw, signature, key):
             raise ValueError("Invalid job ID")
         if not isinstance(data["task"], str) or not 1 <= len(data["task"].strip()) <= 400:
             raise ValueError("Invalid development task")
-    elif data["action"] == "approve_label_validator":
-        validate_slack_approval(data["job_id"], data["approval"], data["timestamp"])
+    elif data["action"] in ("approve_label_validator", "approve_development"):
+        validate_slack_approval(data["job_id"], data["approval"], data["timestamp"],
+                                development=data["action"] == "approve_development")
     elif data["action"] == "job_status":
         if not isinstance(data["job_id"], str) or not _JOB.fullmatch(data["job_id"]):
             raise ValueError("Invalid job ID")

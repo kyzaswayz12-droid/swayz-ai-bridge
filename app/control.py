@@ -35,6 +35,11 @@ def handle_control_event(payload, settings, store, now):
     parts = text.strip().split()
     if len(parts) == 2 and parts[1].lower() == "status":
         message = "Swayz worker control is not connected. No live worker status is available."
+    elif len(parts) >= 3 and parts[1].lower() == "run":
+        task = text.strip().split(None, 2)[2]
+        if not 1 <= len(task) <= 400:
+            return Ignore("invalid_control")
+        message = "Development submission unavailable: trusted worker control is not connected."
     elif text.strip() == SLACK_APPROVAL_COMMAND:
         message = "Slack approval unavailable: trusted worker control is not connected."
     elif len(parts) == 2 and parts[1].lower() == "stop":

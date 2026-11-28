@@ -31,8 +31,11 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
     if operation == "job":
         operation = "job_status"
     try:
-        if operation == "approve":
-            if os.environ.get("SWAYZ_SLACK_APPROVAL_INTAKE_ENABLED") != "1":
+        if operation in ("approve", "run"):
+            development = operation == "run"
+            feature_flag = ("SWAYZ_SLACK_DEVELOPMENT_INTAKE_ENABLED" if development
+                            else "SWAYZ_SLACK_APPROVAL_INTAKE_ENABLED")
+            if os.environ.get(feature_flag) != "1":
                 return Reply(action.channel, action.thread_ts, "Slack approval intake is disabled.")
             event = payload["event"]
             job_id = slack_job_id(event["channel"], event["ts"])
@@ -41,16 +44,21 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
                 "event_ts": event["ts"], "thread_ts": action.thread_ts,
                 "scope": "label-validator-v1", "max_usd_cents": 5,
             }
-            result = remote_client.request("approve_label_validator", job_id=job_id, approval=approval)
+            remote_action = "approve_development" if development else "approve_label_validator"
+            if development:
+                approval["scope"] = "offline-development-v1"
+                approval["task"] = event["text"].strip().split(None, 2)[2]
+            result = remote_client.request(remote_action, job_id=job_id, approval=approval)
             if (result.get("action"), result.get("job_id"), result.get("state")) != (
-                    "approve_label_validator", job_id, "held"):
+                    remote_action, job_id, "held"):
                 raise ValueError("Slack approval unconfirmed")
-            message = f"Approval recorded for {job_id}: label-validator, USD 0.05 cap. Held awaiting dispatcher."
+            label = "offline development" if development else "label-validator"
+            message = f"Approval recorded for {job_id}: {label}, USD 0.05 cap. Held awaiting dispatcher."
         elif operation in ("develop", "stage"):
             result = remote_client.request(operation, job_id=job_id, task=task)
         else:
             result = remote_client.request(operation, job_id=job_id)
-        if operation == "approve":
+        if operation in ("approve", "run"):
             return Reply(action.channel, action.thread_ts, message)
         if operation == "stop":
             if result.get("action") != "stop" or result.get("stopped") is not True:
