@@ -58,7 +58,7 @@ class RemoteControlClient:
         if action in ("status", "stop") and type(data.get("stopped")) is not bool:
             raise ValueError("Invalid worker stop state")
         if action == "job_status" and (data.get("job_id") != job_id or
-                                       data.get("state") not in ("not_found", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked")):
+                                       data.get("state") not in ("not_found", "held", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked")):
             raise ValueError("Invalid worker job state")
         if action == "develop" and (data.get("job_id") != job_id or data.get("state") != "queued"):
             raise ValueError("Development admission not confirmed")
