@@ -23,13 +23,16 @@ class ProviderDispatch:
     provider_job: str
     receipt_sha256: str
     expires_at: int
+    task: str | None = None
 
 
-def find_approval(database, *, key, owner, channel, claims, now, armed_at=0):
+def find_approval(database, *, key, owner, channel, claims, now, armed_at=0, development=False):
     """Find a fresh authenticated approval. Invalid and spent receipts are ignored."""
+    table = "slack_development_approvals" if development else "slack_run_approvals"
+    action = "approve_development" if development else "approve_label_validator"
     with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute(
-            "SELECT job_id, signed_request, signature FROM slack_run_approvals ORDER BY rowid DESC LIMIT 100"
+            f"SELECT job_id, signed_request, signature FROM {table} ORDER BY rowid DESC LIMIT 100"
         ).fetchall()
     for job_id, raw, signature in reversed(rows):
         if not isinstance(job_id, str) or not SLACK_JOB.fullmatch(job_id):
@@ -40,7 +43,7 @@ def find_approval(database, *, key, owner, channel, claims, now, armed_at=0):
             request = verify_control_request(raw, signature, key)
         except (PermissionError, ValueError):
             continue
-        if request["action"] != "approve_label_validator" or request["job_id"] != job_id:
+        if request["action"] != action or request["job_id"] != job_id:
             continue
         approval = request["approval"]
         event_at = int(approval["event_ts"].split(".", 1)[0])
@@ -52,7 +55,7 @@ def find_approval(database, *, key, owner, channel, claims, now, armed_at=0):
         # Keep the provider identifier within the existing reviewed snapshot grammar.
         provider_job = "swayzprovider" + day + "s" + job_id.removeprefix("slack-")
         return ProviderDispatch(job_id, provider_job, hashlib.sha256(raw).hexdigest(),
-                                event_at + APPROVAL_TTL_SECONDS)
+                                event_at + APPROVAL_TTL_SECONDS, approval.get("task"))
     return None
 
 
@@ -81,6 +84,8 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_r
         "slack_job": approval.slack_job, "provider_job": approval.provider_job,
         "receipt_sha256": approval.receipt_sha256,
     }
+    if approval.task is not None:
+        context["task_sha256"] = hashlib.sha256(approval.task.encode("utf-8")).hexdigest()
     _publish_once(claims, approval.slack_job + ".claim.json", context)
     try:
         result = run_provider(approval)

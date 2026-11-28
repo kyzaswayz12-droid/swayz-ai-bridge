@@ -51,3 +51,16 @@ class SlackApprovalDispatchTests(unittest.TestCase):
     def test_disabled_intake_does_not_forward(self):
         self.assertIn("disabled", self.dispatch(enabled="0").text)
         self.client.request.assert_not_called()
+
+    def test_run_binds_description_to_the_signed_approval_path(self):
+        task = "Add regression tests to the paper ledger."
+        self.event["text"] = "swayz run " + task
+        self.client.request.return_value = {"action": "approve_development", "job_id": self.job, "state": "held"}
+        with patch.dict("os.environ", {"SWAYZ_SLACK_DEVELOPMENT_INTAKE_ENABLED": "1"}):
+            reply = self.dispatch()
+        self.assertIn(self.job, reply.text)
+        self.assertEqual(reply.thread_ts, "900.002")
+        self.client.request.assert_called_once_with("approve_development", job_id=self.job, approval={
+            "channel": "C123", "user": "U123", "event_ts": "1000.001", "thread_ts": "900.002",
+            "scope": "offline-development-v1", "max_usd_cents": 5, "task": task,
+        })

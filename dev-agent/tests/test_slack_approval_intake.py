@@ -61,3 +61,27 @@ class SlackApprovalIntakeTests(unittest.TestCase):
         self.approval["thread_ts"] = "999.001"
         with self.assertRaisesRegex(PermissionError, "Conflicting approval"):
             self.approve("b")
+
+    def test_development_receipt_is_disabled_by_default(self):
+        approval = {**self.approval, "scope": "offline-development-v1", "task": "Add ledger tests"}
+        with self.assertRaisesRegex(PermissionError, "intake disabled"):
+            self.service.handle(*self.request("approve_development", "a", approval=approval), now=1000)
+
+    def test_development_receipt_stays_bound_to_task_and_out_of_legacy_queue(self):
+        from agent.slack_approval import SlackApprovalStore
+        from agent.slack_provider_dispatch import find_approval
+
+        self.service.development_approvals = SlackApprovalStore(
+            str(self.approvals), "U123", "C123", development=True)
+        approval = {**self.approval, "scope": "offline-development-v1", "task": "Add ledger tests"}
+        signed = self.request("approve_development", "a", approval=approval)
+        self.assertEqual(self.service.handle(*signed, now=1000)["state"], "held")
+        with self.assertRaisesRegex(PermissionError, "Conflicting approval"):
+            amended = self.request("approve_development", "b", approval={**approval, "task": "Edit ledger"})
+            self.service.handle(*amended, now=1000)
+        lookup = dict(key=self.key, owner="U123", channel="C123", claims=self.approvals.parent, now=1000)
+        self.assertIsNone(find_approval(self.approvals, **lookup))
+        stored = find_approval(self.approvals, development=True, **lookup)
+        self.assertEqual(stored.task, approval["task"])
+        self.assertEqual(stored.receipt_sha256, hashlib.sha256(signed[0]).hexdigest())
+        self.assertTrue(self.service.stop.is_stopped())

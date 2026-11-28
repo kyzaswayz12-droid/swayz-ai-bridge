@@ -29,7 +29,8 @@ def main():
     service = WorkerControlService(
         config.replay_db, config.stop_db, config.journal_db, config.auth_key,
         task_db=task_db, job_db=job_db, held_db=held_db,
-        approval_db=approval_db, approval_owner=approval_owner, approval_channel=approval_channel)
+        approval_db=approval_db, approval_owner=approval_owner, approval_channel=approval_channel,
+        development_approvals_enabled=os.environ.get("SWAYZ_SLACK_DEVELOPMENT_INTAKE_ENABLED") == "1")
     app = create_control_app(service)
     try:
         uvicorn.run(app, host=config.bind_host, port=config.port,

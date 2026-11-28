@@ -190,7 +190,9 @@ async def slack_events(request: Request, background_tasks: BackgroundTasks):
                     operation = event["text"].split()[1].lower()
                     if (completion_reporting_enabled()
                             and (operation == "stage" or (operation == "approve"
-                                 and os.environ.get("SWAYZ_SLACK_APPROVAL_INTAKE_ENABLED") == "1"))):
+                                 and os.environ.get("SWAYZ_SLACK_APPROVAL_INTAKE_ENABLED") == "1")
+                                 or (operation == "run"
+                                 and os.environ.get("SWAYZ_SLACK_DEVELOPMENT_INTAKE_ENABLED") == "1"))):
                         register_slack_job(store, validated.channel, event["ts"], validated.thread_ts)
                     background_tasks.add_task(process_worker_control, payload, settings, store, now, validated)
                 return {"ok": True}

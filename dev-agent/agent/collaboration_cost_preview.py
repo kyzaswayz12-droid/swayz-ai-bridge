@@ -19,7 +19,8 @@ class CostPreview:
     is_provider_hard_cap: bool = False
 
 def preview_task(task: str, *, openai_model: str="gpt-5-mini",
-                 claude_model: str="claude-haiku-4-5-20251001") -> CostPreview:
+                 claude_model: str="claude-haiku-4-5-20251001",
+                 openai_max_output_tokens: int=1024) -> CostPreview:
     if not isinstance(task,str) or not task.strip():
         raise ValueError("Task required")
     size=len(task.encode("utf-8"))
@@ -31,7 +32,7 @@ def preview_task(task: str, *, openai_model: str="gpt-5-mini",
     # input planning allowance, independent of any output token cap.
     claude_input_budget=MAX_REVIEW_BYTES
     a=reservation_for_request(reference_rate("openai",openai_model),
-                              openai_input_budget,1024)
+                              openai_input_budget,openai_max_output_tokens)
     b=reservation_for_request(reference_rate("anthropic",claude_model),
                               claude_input_budget,512)
     return CostPreview(a,b,a+b)

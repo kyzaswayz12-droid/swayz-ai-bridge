@@ -6,6 +6,7 @@ verify the snapshot and approved image, check admission and spending, and
 enforce the stop at dispatch. Do not expose it as a remote execution endpoint.
 """
 from dataclasses import dataclass
+import re
 import subprocess
 from .worker_lifecycle import WorkerLifecycle
 from .cleanup_evidence import cleanup_evidence_verified
@@ -20,7 +21,7 @@ class SupervisedResult:
 
 
 def run_supervised_lifecycle(plan: WorkerLifecycle, *, transport=None,
-                             daemon_probe=None) -> SupervisedResult:
+                             daemon_probe=None, require_tests=False) -> SupervisedResult:
     """Use explicitly supplied trusted transports; no implicit Docker access.
 
     The transport must implement subprocess.run-compatible arguments. A
@@ -71,6 +72,10 @@ def run_supervised_lifecycle(plan: WorkerLifecycle, *, transport=None,
     if result is None or type(result.returncode) is not int:
         return SupervisedResult("blocked", None, True, "")
     output = ((result.stdout or "") + (result.stderr or ""))[:12000]
+    if result.returncode == 0 and require_tests:
+        summary = re.search(r"(?m)^Ran ([1-9][0-9]*) tests? in [0-9.]+s$", result.stderr or "")
+        if summary is None:
+            return SupervisedResult("blocked", None, True, "No executed unittest summary. " + output)
     return SupervisedResult(
         "passed" if result.returncode == 0 else "failed",
         result.returncode, True, output)
