@@ -32,6 +32,8 @@ STATE = Path("/var/lib/swayzcontrol/state")
 STOP = STATE / "stop.db"
 APPROVALS = STATE / "slack-approvals.db"
 POLICY = Path("/etc/swayz-collaboration/slack-provider-dispatch.json")
+DISPATCH_KEY = POLICY.with_name("slack-provider-control-auth.key")
+EXISTING_CONTROL_KEY = STATE.parent / "control-auth.key"
 DROPIN = SYSTEMD / (CONTROL + ".d") / "90-scoped-slack-approval.conf"
 PYTHON = "/opt/swayz/control-venv/bin/python"
 SHARED = ("control_authentication", "slack_approval", "slack_provider_dispatch")
@@ -75,6 +77,24 @@ def read_env(unit):
         raise RuntimeError(f"{unit} must be running")
     return dict(item.split(b"=", 1) for item in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
                 if b"=" in item)
+
+
+def control_key_bytes(path, control_uid):
+    if path == EXISTING_CONTROL_KEY:
+        if path.resolve() != path:
+            raise PermissionError("Unexpected symlink in the existing control key path")
+    else:
+        root_path(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, control_uid)
+                or info.st_mode & 0o027 or not 32 <= info.st_size <= 4096):
+            raise PermissionError("Invalid worker control key ownership, mode, or size")
+        key = stream.read(4097)
+    if len(key) != info.st_size:
+        raise PermissionError("Worker control key changed while reading")
+    return key
 
 
 def ensure_directory(path, mode, *, private_ok=False):
@@ -132,7 +152,7 @@ def main():
         raise PermissionError("Unexpected worker control account")
     for unit in (TIMER, DISPATCH, PROOF):
         require_inactive(unit)
-    for path in (POLICY, DROPIN, SYSTEMD / TIMER, SYSTEMD / DISPATCH):
+    for path in (POLICY, DISPATCH_KEY, DROPIN, SYSTEMD / TIMER, SYSTEMD / DISPATCH):
         if os.path.lexists(path):
             raise FileExistsError(f"Review existing rollout file {path}")
     stop_snapshot()
@@ -142,7 +162,9 @@ def main():
     if any(not env.get(name) for name in (b"SWAYZ_DEVELOPMENT_TASK_DB", b"SWAYZ_DEVELOPMENT_JOB_DB",
                                            b"SWAYZ_HELD_TASK_DB")):
         raise PermissionError("Worker control development and held ledgers are required")
-    auth_key = root_path(Path(os.fsdecode(env[b"SWAYZ_CONTROL_AUTH_KEY"])))
+    user = pwd.getpwnam("swayzcontrol")
+    auth_source = Path(os.fsdecode(env[b"SWAYZ_CONTROL_AUTH_KEY"]))
+    auth_key = control_key_bytes(auth_source, user.pw_uid)
     config = json.loads(root_path(Path("/etc/swayz/trusted-executor.json")).read_bytes())
     if IMAGE not in config["approved_image_digests"]:
         raise PermissionError("Previously verified offline image is not approved")
@@ -170,10 +192,10 @@ def main():
     root_path(DROPIN.parent)
     fd = os.open(APPROVALS, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        user = pwd.getpwnam("swayzcontrol")
         os.fchown(fd, user.pw_uid, user.pw_gid)
     finally:
         os.close(fd)
+    payloads[DISPATCH_KEY] = (auth_key, 0o600)
     payloads[DROPIN] = (f"[Service]\nEnvironment=SWAYZ_SLACK_APPROVAL_DB={APPROVALS}\n"
                         f"Environment=SWAYZ_SLACK_APPROVAL_OWNER_ID={OWNER}\n"
                         f"Environment=SWAYZ_SLACK_APPROVAL_CHANNEL_ID={CHANNEL}\n".encode(), 0o644)
@@ -208,9 +230,12 @@ def main():
                 (b"SWAYZ_SLACK_APPROVAL_DB", APPROVALS), (b"SWAYZ_SLACK_APPROVAL_OWNER_ID", OWNER),
                 (b"SWAYZ_SLACK_APPROVAL_CHANNEL_ID", CHANNEL))):
             raise PermissionError("Running control service did not load the expected Slack identity")
+        if (env.get(b"SWAYZ_CONTROL_AUTH_KEY") != os.fsencode(auth_source)
+                or control_key_bytes(auth_source, user.pw_uid) != auth_key):
+            raise PermissionError("Worker control key changed during rollout")
         generation = stop_snapshot(with_generation=True)[1]
         policy = {
-            "enabled": True, "approval_db": str(APPROVALS), "control_auth_key": str(auth_key),
+            "enabled": True, "approval_db": str(APPROVALS), "control_auth_key": str(DISPATCH_KEY),
             "owner": OWNER, "channel": CHANNEL, "base_sha": BASE_SHA, "image_digest": IMAGE,
             "grant_script_sha256": hashlib.sha256(grant.read_bytes()).hexdigest(),
             "worker_script_sha256": hashlib.sha256(worker.read_bytes()).hexdigest(),
