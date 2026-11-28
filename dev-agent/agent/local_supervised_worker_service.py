@@ -126,7 +126,7 @@ def run_operator_supervised_worker(
         try:
             result = run_supervised_lifecycle(
                 plan.lifecycle, transport=transport,
-                daemon_probe=transport.daemon_healthy)
+                daemon_probe=transport.daemon_healthy, require_tests=scoped)
         except BaseException:
             journal.transition(job_id, "running", "blocked",
                                excerpt="Supervised execution interrupted")
