@@ -61,8 +61,11 @@ class WorkerControlService:
                     held = db.execute("SELECT state FROM held_tasks WHERE job_id=?", (request["job_id"],)).fetchone()
                 if held is not None:
                     state = held[0]
-            return {"action": "job_status", "job_id": request["job_id"],
-                    "state": state}
+            result = {"action": "job_status", "job_id": request["job_id"], "state": state}
+            # The supervised worker records a pass with exit code 0 only after cleanup.
+            if record is not None and record[:2] == ("passed", 0):
+                result["cleanup_verified"] = True
+            return result
         raise PermissionError("Unsupported control operation")
 
     def close(self):
