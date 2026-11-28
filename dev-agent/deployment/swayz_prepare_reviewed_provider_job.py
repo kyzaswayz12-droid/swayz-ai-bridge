@@ -21,7 +21,7 @@ from swayz_one_shot_window import CONFIG, protected_json
 RESULTS = Path("/home/swayzdev/swayz-agent/data/provider-results")
 HELD_DB = Path("/var/lib/swayzcontrol/held/tasks.db")
 SNAPSHOT_ROOT = Path("/opt/swayz/approved-snapshots")
-METADATA_ROOT = Path("/var/lib/swayz-executor")
+METADATA_ROOT = Path("/opt/swayz/activation-stage/reviewed-provider-metadata")
 
 
 def open_checkpoint_dir(path, owner_uid):
