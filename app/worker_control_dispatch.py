@@ -6,7 +6,7 @@ No control service is enabled by importing this module.
 """
 from .control import handle_control_event
 from .core import Ignore, Reply
-import hashlib
+from .completion_reporting import slack_job_id
 import logging
 
 logger = logging.getLogger("swayz.bridge.control")
@@ -25,7 +25,7 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
     if operation in ("develop", "stage"):
         task = payload["event"]["text"].strip().split(None, 2)[2].strip()
         event = payload["event"]
-        job_id = "slack-" + hashlib.sha256((event["channel"] + ":" + event["ts"]).encode()).hexdigest()[:24]
+        job_id = slack_job_id(event["channel"], event["ts"])
     if operation == "job":
         operation = "job_status"
     try:
@@ -52,7 +52,7 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
         else:
             if result.get("action") != "job_status" or result.get("job_id") != job_id:
                 raise ValueError("Job status unconfirmed")
-            if result.get("state") not in ("not_found", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked"):
+            if result.get("state") not in ("not_found", "held", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked"):
                 raise ValueError("Invalid job state")
             message = "Job " + job_id + ": " + result["state"]
     except Exception as exc:
