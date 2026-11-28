@@ -1,0 +1,11 @@
+[Unit]
+Description=Dispatch one scoped Slack approval to the Swayz providers
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/swayz/activation-stage/dev-agent
+ExecStart=/usr/bin/python3 -B /opt/swayz/activation-stage/dev-agent/deployment/swayz_dispatch_slack_provider.py
+TimeoutStartSec=240
