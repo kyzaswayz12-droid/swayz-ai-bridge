@@ -128,11 +128,26 @@ def provider_command(args, confirmation, *, timeout, context=None):
     payload = confirmation + "\n"
     if context is not None:
         payload += encode_development_context(context) + "\n"
-    result = subprocess.run(
-        args, input=payload, text=True, capture_output=True, check=True,
-        cwd=PROVIDER_ROOT, timeout=timeout,
-        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "PYTHONPATH": str(PROVIDER_ROOT)},
-    )
+    try:
+        result = subprocess.run(
+            args, input=payload, text=True, capture_output=True, check=True,
+            cwd=PROVIDER_ROOT, timeout=timeout,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "PYTHONPATH": str(PROVIDER_ROOT)},
+        )
+    except subprocess.CalledProcessError as error:
+        lines = (error.stderr or "").splitlines()
+        last_line = lines[-1] if lines else ""
+        http_status = re.fullmatch(r"RuntimeError: Provider HTTP status ([1-5][0-9]{2})", last_line)
+        if http_status:
+            reason = "http_status=" + http_status[1]
+        elif last_line in ("PermissionError: Incomplete privileged proof", "PermissionError: Invalid signed stop proof"):
+            reason = "stop_proof_rejected"
+        else:
+            safe_type = re.match(r"(?:[A-Za-z0-9_]+\.)*([A-Za-z]+(?:Error|Exception)):", last_line)
+            reason = "error=" + (safe_type[1] if safe_type else "unknown")
+        stage = "provider_worker" if "--execute-paid" in args else "grant"
+        print(f"SLACK_PROVIDER_SUBPROCESS_FAILED stage={stage} {reason}", file=sys.stderr)
+        raise
     output = result.stdout
     return json.loads(output[output.index("{"):])
 
