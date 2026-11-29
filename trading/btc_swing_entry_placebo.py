@@ -62,7 +62,7 @@ def sample_schedule(initial, groups, pools, draws, rng):
             yield tuple(current)
 
 
-def fold_data(candles, regimes, reference):
+def fold_data(candles, regimes, reference, *, complete_blocks=True):
     combined = {}
     excluded = []
     for start, fold in reference.items():
@@ -74,7 +74,7 @@ def fold_data(candles, regimes, reference):
                       for at,regime in regimes.items() if a <= at and at + LAG + HOLD < b and regime[0]}
         # Use a common externally observed block coverage mask, never a candidate's price outcome.
         incomplete = {(at-a)//BLOCK for at in range(a,b-LAG-HOLD,HOUR)
-                      if at+LAG not in candles or at+LAG+HOLD not in candles}
+                      if at+LAG not in candles or at+LAG+HOLD not in candles} if complete_blocks else set()
         original = [int(datetime.fromisoformat(trade["decision_utc"]).timestamp())
                     for trade in fold["policies"]["dip_rule"]["base"]["trades"]]
         kept = [at for at in original if (at-a)//BLOCK not in incomplete]
@@ -82,7 +82,7 @@ def fold_data(candles, regimes, reference):
         strata = [candidates[at] for at in kept]
         pools = defaultdict(list)
         for at, group in candidates.items():
-            if group[0] not in incomplete:
+            if group[0] not in incomplete and at+LAG in candles and at+LAG+HOLD in candles:
                 pools[group].append(at)
         if any(b-a < LAG+HOLD for a,b in zip(kept,kept[1:])):
             raise ValueError("Original schedule overlaps")
@@ -105,9 +105,9 @@ def block_interval(per_fold):
     return np.quantile(values, [0.05,0.95]).tolist()
 
 
-def run(candles, reference, fill_coverage):
+def run(candles, reference, fill_coverage, *, complete_blocks=True):
     regimes = data_regimes(candles)
-    folds, excluded = fold_data(candles, regimes, reference)
+    folds, excluded = fold_data(candles, regimes, reference, complete_blocks=complete_blocks)
 
     @lru_cache(maxsize=None)
     def prices(at):
@@ -161,6 +161,8 @@ def run(candles, reference, fill_coverage):
         ladder[name] = {"usd":sum(x[0] for x in vals), "bps_per_trade":mean(x[1] for x in vals)}
     before = [prices(at) for at in full]
     break_even = 10_000 * sum(y-x for x,y in before) / sum(x+y for x,y in before)
+    average_gross = ladder["zero_cost"]["bps_per_trade"] / 10_000
+    mean_return_break_even = 10_000 * average_gross / (2 + average_gross)
     return {
         "scope": {"block_days":14,"draws":DRAWS,"bootstrap_draws":BOOTSTRAPS,"full_trades":len(full),
                   "matched_trades":len(observed),"excluded_dates":excluded,"random_seed":8133},
@@ -169,6 +171,7 @@ def run(candles, reference, fill_coverage):
                   "observed_percentile":sum(value<=actual for value in null)/DRAWS,
                   "excess_bps":actual-mean(null),"block_bootstrap_excess_90pct_bps":block_interval(per_fold)},
         "windows":report,"cost_ladder":ladder, "break_even_all_in_per_side_bps":break_even,
+        "break_even_mean_return_per_side_bps":mean_return_break_even,
         "passive": {"status":"unverified_passive_fill_and_queue",
                     "aggressive_quote_audit_only":fill_coverage,
                     "maker_sensitivity_requires_full_fills_at_candle_prices":True},
