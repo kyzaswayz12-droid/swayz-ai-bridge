@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from .market_replay import QUOTE_COLUMNS, parse_quote, read_events, timestamp
+from .market_sources import coinbase_minute_closes
 
 
 BLS_ARCHIVE = "https://www.bls.gov/news.release/archives/"
@@ -135,14 +136,35 @@ def market_reaction(release, quotes):
     return {"pre_release": baseline, "post_release": results}
 
 
+def coinbase_trade_reaction(release, product):
+    published = release.published_at_utc
+    cutoffs = [published + timedelta(minutes=minutes) for minutes in WINDOWS_MINUTES]
+    closes = coinbase_minute_closes(product, published - timedelta(minutes=1), cutoffs[-1])
+    baseline = closes.get(published)
+    results = []
+    for minutes, cutoff in zip(WINDOWS_MINUTES, cutoffs):
+        close = closes.get(cutoff)
+        row = {"minutes_after_release": minutes, "cutoff_utc": cutoff, "close": close}
+        if baseline is None or close is None:
+            row["status"] = "missing_candle"
+        else:
+            row.update(status="observed", price_change_percent=(close / baseline - 1) * 100)
+        results.append(row)
+    return {
+        "source": "Coinbase Exchange", "product": product, "price_type": "one_minute_trade_close",
+        "pre_release": {"minute_ended_at_utc": published, "close": baseline},
+        "post_release": results,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release_date", type=date.fromisoformat, help="BLS publication date in YYYY-MM-DD")
-    parser.add_argument("--as-of", type=timestamp, help="Return only data published by this time")
-    parser.add_argument("--quotes", type=Path, help="Optional bid/ask CSV for the market reaction")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--as-of", type=timestamp, help="Return only data published by this time")
+    mode.add_argument("--quotes", type=Path, help="Optional bid/ask CSV for the market reaction")
+    mode.add_argument("--coinbase-product", help="Use historical Coinbase one-minute trade closes, e.g. BTC-USD")
     args = parser.parse_args()
-    if args.as_of is not None and args.quotes is not None:
-        parser.error("Use --as-of or --quotes separately")
     try:
         release = fetch_cpi_release(args.release_date)
         if args.as_of is not None and release.as_of(args.as_of) is None:
@@ -152,7 +174,9 @@ def main():
         if args.quotes is not None:
             with args.quotes.open(encoding="utf-8-sig", newline="") as stream:
                 result["market_reaction"] = market_reaction(release, stream)
-    except (OSError, ValueError) as error:
+        elif args.coinbase_product is not None:
+            result["market_reaction"] = coinbase_trade_reaction(release, args.coinbase_product)
+    except (OSError, ValueError, OverflowError) as error:
         parser.error(str(error))
     print(json.dumps(result, default=str, indent=2))
 

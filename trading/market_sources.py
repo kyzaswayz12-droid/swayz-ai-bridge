@@ -22,15 +22,15 @@ MAX_QUOTE_SKEW = timedelta(seconds=5)
 MAX_FUTURE_OFFSET = timedelta(seconds=1)
 
 
-def fetch_json(url):
+def fetch_json(url, *, expected_type=dict, parse_float=float):
     request = Request(url, headers={"Accept": "application/json", "User-Agent": "SwayzMarketResearch/1"})
     with urlopen(request, timeout=15) as response:
         body = response.read(MAX_RESPONSE_BYTES + 1)
     if len(body) > MAX_RESPONSE_BYTES:
         raise ValueError("Market source response exceeded the size limit")
-    payload = json.loads(body)
-    if not isinstance(payload, dict):
-        raise ValueError("Expected an object from the market source")
+    payload = json.loads(body, parse_float=parse_float)
+    if not isinstance(payload, expected_type):
+        raise ValueError("Unexpected market source response format")
     return payload
 
 
@@ -81,10 +81,42 @@ def bls_observations(series_id):
             "point_in_time_replay_eligible": False, "observations": series[0]["data"]}
 
 
-def coinbase_book(product):
+def coinbase_product_url(product):
     if not re.fullmatch(r"[A-Z0-9]{2,12}-[A-Z0-9]{2,12}", product):
         raise ValueError("Expected a Coinbase product ID, such as BTC-USD")
-    payload = fetch_json(COINBASE_PRODUCTS + product + "/book?level=1")
+    return COINBASE_PRODUCTS + product
+
+
+def coinbase_minute_closes(product, start, end):
+    minute = timedelta(minutes=1)
+    duration = end - start
+    if (not timedelta(0) < duration <= 300 * minute
+            or any(at.utcoffset() != timedelta(0) or at.second or at.microsecond for at in (start, end))):
+        raise ValueError("Coinbase candles require UTC minute boundaries and a range of at most 300 minutes")
+    url = coinbase_product_url(product) + "/candles?" + urlencode({
+        "start": start.isoformat(), "end": end.isoformat(), "granularity": 60,
+    })
+    rows = fetch_json(url, expected_type=list, parse_float=Decimal)
+    closes = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 6 or type(row[0]) is not int or row[0] % 60:
+            raise ValueError("Unexpected Coinbase minute candle")
+        opened = datetime.fromtimestamp(row[0], timezone.utc)
+        if not start <= opened < end:
+            continue
+        close = row[4]
+        if not isinstance(close, (int, Decimal)) or isinstance(close, bool):
+            raise ValueError("Invalid Coinbase closing price")
+        price = Decimal(close)
+        if not price.is_finite() or price <= 0 or opened + minute in closes:
+            raise ValueError("Invalid or duplicate Coinbase closing price")
+        # Coinbase timestamps bucket starts. A close describes the full minute.
+        closes[opened + minute] = price
+    return closes
+
+
+def coinbase_book(product):
+    payload = fetch_json(coinbase_product_url(product) + "/book?level=1")
     if payload.get("auction_mode", False) is not False:
         raise ValueError("Coinbase book is in auction mode")
     prices = []
