@@ -45,7 +45,7 @@ def target_rows(rows):
     return output
 
 
-def fit_models(rows, targets, cutoff):
+def fit_models(rows, targets, cutoff, *, feature_names=FEATURES, tree_inputs=TREE_INPUTS):
     usable = [row for row in rows if row["at"] in targets and targets[row["at"]][2] < cutoff]
     if not usable:
         raise ValueError("No completed matched payoff targets before the fit cutoff")
@@ -59,11 +59,11 @@ def fit_models(rows, targets, cutoff):
     input_scale = StandardScaler().fit(price)
     target_scale = StandardScaler().fit(payouts)
     artifact = {
-        "format_version": 1, "features": FEATURES, "targets": ["buy_now_usd", "wait_usd"],
+        "format_version": 1, "features": feature_names, "targets": ["buy_now_usd", "wait_usd"],
         "wait_hours": WAIT_HOURS, "center": input_scale.mean_.tolist(), "scale": input_scale.scale_.tolist(),
         "target_centers": target_scale.mean_.tolist(), "target_scales": target_scale.scale_.tolist(),
         "trees": [learn_tree([(row["at"], row["price"], row["net"]) for row in earlier], columns)
-                  for columns in TREE_INPUTS],
+                  for columns in tree_inputs],
         "fit": {"tree_examples": len(earlier), "neural_examples": len(later),
                 "last_tree_target_utc": iso(max(targets[row["at"]][2] for row in earlier)),
                 "first_neural_decision_utc": iso(boundary),
