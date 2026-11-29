@@ -1,2 +1,4 @@
 -r requirements.txt
+-r requirements-market-capture.txt
 pytest>=8,<10
+-r requirements-scenario-research.txt

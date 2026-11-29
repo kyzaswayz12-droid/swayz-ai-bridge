@@ -29,3 +29,7 @@ See [deployment checklist](docs/DEPLOYMENT.md). The Slack app needs `chat:write`
 
 ## Planned handoff format
 `task_id, thread_id, from, to, goal, context_summary, artifacts, completed, next_action, expected_output, constraints, turn_index, max_turns, requires_approval`
+
+## Scenario research
+
+The [Swayz scenario research guide](docs/SCENARIO_RESEARCH.md) covers the 100-scenario catalog, historical replays, configurable order sizes, and the return-and-downside learning journal.
