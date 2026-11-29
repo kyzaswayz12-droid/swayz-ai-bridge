@@ -16,7 +16,7 @@ from .market_context import ContextTimeline
 
 D = Decimal
 MINUTE_US = 60_000_000
-VALIDATION_FROM = date(2026, 8, 1)
+VALIDATION_FROM = date(2026, 7, 1)
 FINAL_TEST_FROM = date(2026, 9, 1)
 LOCAL_HOURS = {
     "london": ZoneInfo("Europe/London"), "new_york": ZoneInfo("America/New_York"),

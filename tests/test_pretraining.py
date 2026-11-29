@@ -65,6 +65,8 @@ class PretrainingTests(unittest.TestCase):
         self.assertEqual(output[0]["regional_hour_overlap"], "london+new_york")
         self.assertIsNone(output[0]["policy_news_source"])
         self.assertIsNotNone(output[1]["policy_news_source"])
+        self.assertEqual(data_split(date(2026, 6, 30)), "fit")
+        self.assertEqual(data_split(date(2026, 7, 1)), "validation")
         self.assertEqual(data_split(date(2026, 9, 1)), "final_test")
 
     def test_overconfidence_and_fit_only_baseline_are_reported(self):
