@@ -50,9 +50,14 @@ async def report_due_jobs(store, channel, client, post_message, now):
             message = f"Job {job_id}: {PROVIDER_FAILURE_MESSAGES[state]}"
         else:
             message = f"Job {job_id}: {state}. Cleanup: {cleanup}."
+        review_patch = result.get("review_patch")
+        options = {}
+        if state == "passed" and verified is True and review_patch is not None:
+            message += f"\n\nReview patch for {review_patch['base_sha']}\n\n{review_patch['patch']}"
+            options["plain_text"] = True
         # Keep a durable claim across an ambiguous Slack delivery. A restart or
         # another poll must not repost a message Slack might already have accepted.
-        if await post_message(channel, thread_ts, message):
+        if await post_message(channel, thread_ts, message, **options):
             store.mark_job_report_sent(job_id)
         else:
             logger.error("completion delivery needs reconciliation job=%s", job_id)

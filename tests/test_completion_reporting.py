@@ -9,6 +9,26 @@ from app.core import Store
 
 
 class CompletionReportingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_passed_development_job_posts_the_full_patch_in_the_original_thread(self):
+        store = Store()
+        self.addCleanup(store.close)
+        job = register_slack_job(store, "C1", "123.2", "123.1")
+        revision = "a" * 40
+        patch = "--- a/label.py\n+++ b/label.py\n@@ -1 +1 @@\n-return value\n+return value.strip()\n"
+        client = Mock()
+        client.request.side_effect = [
+            {"state": "held"},
+            {"state": "passed", "cleanup_verified": True, "review_patch": {"base_sha": revision, "patch": patch}},
+        ]
+        post = AsyncMock(return_value=True)
+        await report_due_jobs(store, "C1", client, post, 1000)
+        post.assert_not_awaited()
+        await report_due_jobs(store, "C1", client, post, 1015)
+        post.assert_awaited_once_with(
+            "C1", "123.1", f"Job {job}: passed. Cleanup: verified.\n\nReview patch for {revision}\n\n{patch}",
+            plain_text=True,
+        )
+
     async def test_held_job_reports_once_to_original_thread_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             db = str(Path(directory) / "bridge.sqlite3")
