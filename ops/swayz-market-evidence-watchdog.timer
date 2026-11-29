@@ -1,0 +1,10 @@
+[Unit]
+Description=Check evidence copy freshness every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:02/5:00 UTC
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -8,7 +8,7 @@ from statistics import mean, median
 
 import numpy as np
 
-from .btc_style_research import HOUR, read_candles
+from .btc_style_research import HOUR, SIZE, read_candles
 from .btc_swing_entry_placebo import BLOCK, BOOTSTRAPS, DRAWS, cost, data_regimes, run
 from .btc_swing_single_position import HOLD, LAG, iso, utc_day
 from .pretraining import FINAL_TEST_FROM
@@ -102,7 +102,17 @@ def pooled_intervals(groups, rng, observed):
     standardized = np.divide(samples-observed, uncertainty, out=np.zeros_like(samples), where=uncertainty>0)
     z = np.quantile(np.abs(standardized).max(axis=1),.90)
     intervals = np.stack((observed-z*uncertainty,observed+z*uncertainty),axis=1)
-    return np.quantile(samples,[.05,.95],axis=0).T.tolist(), intervals.tolist()
+    hours = np.asarray(HORIZONS, dtype=float)
+    centered = hours - hours.mean()
+    weights = centered / np.square(centered).sum()
+    slope = float(observed @ weights)
+    fitted = observed.mean() + slope * centered
+    variance = np.square(observed - observed.mean()).sum()
+    r_squared = float(1 - np.square(observed - fitted).sum() / variance) if variance else 0.0
+    bounds = np.quantile(samples @ weights, [.05, .95]).tolist()
+    line = {"slope_bps_per_hour": slope, "slope_90pct_interval": bounds, "r_squared": r_squared,
+            "consistent_with_protocol": slope > 0 and bounds[0] > 0 and r_squared >= .80}
+    return np.quantile(samples,[.05,.95],axis=0).T.tolist(), intervals.tolist(), line
 
 
 def sweep(candles, reference):
@@ -154,7 +164,14 @@ def sweep(candles, reference):
             values=[payoff(candles,at,hours,10,3) for at in locked]
             dollars=[cost(float(candles[at+LAG][0]),float(candles[at+LAG+hours*HOUR][0]),10,3)[0]
                      for at in locked]
-            feasible[str(hours)]={"trades":len(locked),"net_bps_per_trade":mean(values),"net_usd":sum(dollars)}
+            open_hour = next(t for t in range(a,b,HOUR) if t in candles)
+            close_hour = next(t for t in range(b-HOUR,a-HOUR,-HOUR) if t in candles)
+            exposure = len(locked)*hours*HOUR/(close_hour-open_hour)
+            exposure_benchmark = exposure * float(SIZE*(candles[close_hour][0]-candles[open_hour][0]))
+            feasible[str(hours)]={"trades":len(locked),"net_bps_per_trade":mean(values) if values else None,
+                                  "net_usd":sum(dollars),"exposure_fraction":exposure,
+                                  "exposure_matched_hold_usd":exposure_benchmark,
+                                  "after_cost_excess_over_exposure_usd":sum(dollars)-exposure_benchmark}
         # Choose using preceding folds only. Subtracting the same 26 bps for all horizons preserves ranking.
         choice=HORIZONS[int(cumulative.argmax())] if samples else None
         n=len(picked)
@@ -172,14 +189,14 @@ def sweep(candles, reference):
     null/=total_n
     uniform_null/=total_n
     excess=gross-null.mean(axis=0)
-    intervals, simultaneous=pooled_intervals(block_groups,rng,excess)
+    intervals, simultaneous, line=pooled_intervals(block_groups,rng,excess)
     return {"matched_signals":total_n,"windows":windows,"horizons":[
         {"hours":h,"gross_bps":float(gross[i]),"placebo_bps":float(null[:,i].mean()),"excess_bps":float(excess[i]),
          "excess_bps_per_hour":float(excess[i]/h),"excess_minus_26bps":float(excess[i]-26),
          "block_excess_interval_90pct_bps":intervals[i],
          "simultaneous_block_90pct_bps":simultaneous[i]}
         for i,h in enumerate(HORIZONS)
-    ],"max_test":percentile_thresholds(excess,null),
+    ],"max_test":percentile_thresholds(excess,null),"linear_shape_test":line,
        "uniform_match_sensitivity":percentile_thresholds(gross-uniform_null.mean(axis=0),uniform_null)}
 
 
