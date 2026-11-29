@@ -1,7 +1,8 @@
-"""Replay one UTC session of USD paper orders against local timestamped quotes."""
+"""Replay USD paper orders against local timestamped quotes."""
 import argparse
 from contextlib import closing
 import csv
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from heapq import merge
@@ -73,7 +74,22 @@ def read_events(stream, columns, parse, name):
         yield at, event
 
 
-def replay(quotes_csv, orders_csv, *, instrument, starting_cash=D("10000")):
+@dataclass(frozen=True)
+class OrderObservation:
+    at: datetime
+    order: Order
+    quote: Quote | None
+    cash: Decimal
+    position: Decimal
+    equity: Decimal
+    gross_exposure: Decimal
+    day_start_equity: Decimal
+    peak_equity: Decimal
+    filled: bool
+
+
+def replay(quotes_csv, orders_csv, *, instrument, starting_cash=D("10000"),
+           continuous=False, on_order=None):
     if instrument.quote_currency != "USD":
         raise ValueError("This replay supports one USD-quoted instrument")
     quotes = read_events(quotes_csv, QUOTE_COLUMNS, parse_quote, "quotes")
@@ -84,10 +100,11 @@ def replay(quotes_csv, orders_csv, *, instrument, starting_cash=D("10000")):
     results = []
     latest_quotes = {}
     latest_quote_at = None
+    first_at = last_at = None
     session = None
     quote_count = 0
-    equity = peak = starting_cash
-    max_drawdown = fees = D(0)
+    equity = peak = day_start_equity = starting_cash
+    exposure = max_drawdown = fees = D(0)
     fills = 0
 
     with closing(TransactionalPaperLedger()) as ledger:
@@ -98,14 +115,26 @@ def replay(quotes_csv, orders_csv, *, instrument, starting_cash=D("10000")):
         for at, event in merge(quotes, orders, key=lambda entry: entry[0]):
             if session is None:
                 session = at.date()
+                first_at = at
             if at.date() != session:
-                raise ValueError("Replay requires quotes and orders from a single UTC date")
+                if not continuous:
+                    raise ValueError("Replay requires quotes and orders from a single UTC date")
+                # The day starts from the last observed valuation. The first
+                # new quote can then register any move across midnight.
+                day_start_equity = equity
+                ledger.conn.execute("UPDATE paper_equity_state SET day_start_equity=? WHERE id=1",
+                                    (str(day_start_equity),))
+                session = at.date()
+            last_at = at
 
             if isinstance(event, Quote):
                 latest_quotes[instrument.symbol] = event
                 latest_quote_at = at
                 quote_count += 1
             else:
+                if on_order is not None:
+                    cash = ledger.balance("USD")
+                    position = ledger.position(instrument.symbol)
                 result = {
                     "timestamp": at, "order_id": event.order_id, "side": event.side,
                     "quantity": event.quantity, "quote_timestamp": latest_quote_at,
@@ -120,8 +149,12 @@ def replay(quotes_csv, orders_csv, *, instrument, starting_cash=D("10000")):
                     fills += 1
                     fees += fill.fee
                 results.append(result)
+                if on_order is not None:
+                    on_order(OrderObservation(at, event, latest_quotes.get(instrument.symbol),
+                                              cash, position, equity, exposure, day_start_equity,
+                                              peak, result["status"] == "filled"))
 
-            equity, _ = value_portfolio(
+            equity, exposure = value_portfolio(
                 ledger, quotes=latest_quotes, quote_currency=quote_currency, fx_to_base=fx_to_base)
             if equity > peak:
                 peak = equity
@@ -131,7 +164,8 @@ def replay(quotes_csv, orders_csv, *, instrument, starting_cash=D("10000")):
         if not quote_count:
             raise ValueError("At least one quote is required")
         return {
-            "instrument": instrument.symbol, "session_utc": session, "quotes": quote_count,
+            "instrument": instrument.symbol, "session_utc": first_at.date(), "quotes": quote_count,
+            "started_at_utc": first_at, "ended_at_utc": last_at,
             "filled_orders": fills, "rejected_orders": len(results) - fills, "fees_usd": fees,
             "starting_cash_usd": starting_cash, "ending_cash_usd": ledger.balance("USD"),
             "ending_position": ledger.position(instrument.symbol), "ending_equity_usd": equity,
@@ -147,13 +181,14 @@ def main():
     parser.add_argument("--symbol", required=True, help="Label for the single USD-quoted instrument")
     parser.add_argument("--market", type=Market, choices=list(Market), default=Market.EQUITY)
     parser.add_argument("--starting-cash", type=finite_decimal, default=D("10000"))
+    parser.add_argument("--continuous", action="store_true", help="Carry the paper ledger through UTC midnight")
     args = parser.parse_args()
 
     try:
         with args.quotes.open(encoding="utf-8-sig", newline="") as quotes:
             with args.orders.open(encoding="utf-8-sig", newline="") as orders:
                 result = replay(quotes, orders, instrument=Instrument(args.symbol, args.market, "USD"),
-                                starting_cash=args.starting_cash)
+                                starting_cash=args.starting_cash, continuous=args.continuous)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, default=str, indent=2))

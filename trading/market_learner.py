@@ -125,12 +125,11 @@ class AdmissionNetwork:
         return prediction, score
 
 
-def grade(network, exercises):
+def grade_examples(network, examples):
     metrics = dict(exercises=0, model_correct=0, rejected_by_simulator=0,
                    abstained=0, confident_errors=0, confident_false_accepts=0)
-    for exercise in exercises:
-        accepted, _ = paper_outcome(exercise)
-        prediction, score = network.assess(exercise.features())
+    for features, accepted in examples:
+        prediction, score = network.assess(features)
         metrics["exercises"] += 1
         metrics["rejected_by_simulator"] += not accepted
         metrics["model_correct"] += (score >= 0.5) == accepted
@@ -140,6 +139,10 @@ def grade(network, exercises):
             metrics["confident_errors"] += 1
             metrics["confident_false_accepts"] += prediction
     return metrics
+
+
+def grade(network, exercises):
+    return grade_examples(network, ((exercise.features(), paper_outcome(exercise)[0]) for exercise in exercises))
 
 
 def boundary_exercises():
