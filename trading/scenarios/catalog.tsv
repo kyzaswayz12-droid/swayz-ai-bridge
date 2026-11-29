@@ -1,0 +1,101 @@
+id	name	hypothesis	comparator	feed
+1	Previous-day high	Buy the first hourly close above the preceding UTC day's high.	Eligible hours on days without a break.	H
+2	Overnight range breakout	Buy the first London-session close above the midnight-to-08:00 London range.	Other first eligible London observations.	H
+3	Four-hour range expansion	Buy an upside break following four unusually quiet hourly bars.	Four-hour breaks without compression.	H
+4	Inside-day breakout	Buy an upside break of an inside day's high.	Previous-day breaks after ordinary days.	H
+5	Rising lows under resistance	Buy a ceiling break after three rising lows.	Ceiling breaks without rising lows.	H
+6	Repeated resistance tests	Buy a ceiling break after at least three prior touches.	Breaks following a single touch.	H
+7	Breakout that holds	Wait for a second close above the same resistance before entering.	Enter after the first close.	H
+8	Prior-week high	Buy the first hourly close above the previous week's high and exit that day.	Comparable hours without a weekly break.	H
+9	Volatility-adjusted breakout	Require the close to clear resistance by a fraction of recent hourly range.	Any positive clearance.	H
+10	Narrowest day of the week	Buy the high break following the narrowest range in seven days.	Ordinary previous-day high breaks.	H
+11	Volume-confirmed breakout	Compare London morning breakouts at unusually high relative volume with ordinary breakouts at that hour.	London breaks below the development volume cutoff.	H
+12	Volume arrives before price moves	Buy an upside break after a flat hour with high relative volume.	Upside breaks following ordinary-volume flat hours.	H
+13	Rising volume through an advance	Buy after three advancing candles with rising volume.	Three advancing candles with falling volume, matched on move.	H
+14	Strong close on exceptional volume	Buy after a high-volume hour closes near its high.	Other near-high closes at that hour.	H
+15	Quiet consolidation after a surge	Buy an upside break after a surge and declining-volume consolidation.	Post-surge breaks without declining volume.	H
+16	Session volume running ahead	At local noon buy strength when session volume is ahead of its historical pace.	Strength at noon on ordinary-volume days.	H
+17	More independent trades	Compare similar-volume breaks made by many small prints versus a few large prints.	Same-volume breaks with concentrated prints.	T
+18	Volume on advances versus declines	Buy before a fresh high when advancing hours account for most session volume.	Same pre-break setup with a balanced volume split.	H
+19	Weekend participation	Buy Saturday breakouts with unusually high volume for that Saturday hour.	Ordinary Saturday breakouts.	H
+20	Trading moves to a higher price	Test acceptance of a higher traded-volume band followed by support at the old band.	Range migration without acceptance.	T
+21	Asia-to-London continuation	Buy at the London handover after an advancing Asian session and exit before New York.	Same window after other Asian sessions.	H
+22	London-to-New York handover	Buy after the first New York half hour confirms a positive London move.	Unconfirmed London advances.	I
+23	New York rejects London’s direction	Buy after a weak London session when New York retakes London's opening price.	Failed reclaims in the same session.	I
+24	US stock-market opening reaction	Measure BTC during the first 30 minutes after the US open and trade confirmed follow-through.	Time-matched entries after weak first reactions.	I
+25	Afternoon restart	Buy a renewed afternoon advance after a strong morning and a quiet pause.	Similar mornings without renewed strength.	H
+26	US closing-hour continuation	Buy BTC in the last US equity hour when the index and BTC both advance.	BTC-only momentum in the same hour.	X
+27	Friday close versus ordinary closes	Compare the same late-session momentum setup on Fridays and other weekdays.	Other weekdays at the same local hour.	H
+28	Weekend-to-Monday handover	Buy a strong weekend when Monday's London price holds above Friday's close.	Other Monday London openings.	H
+29	Month-end closing pressure	Test one-sided month-end trade flow for continuation into the close.	Equivalent hours at ordinary month positions.	T
+30	Daylight-saving mismatch	During the UK/US clock mismatch compare activity at the actual US open with a fixed London hour.	Hours when London and New York are normally aligned.	I
+31	Failed breakdown	Buy a recovery above yesterday's low after trading below it.	A comparable downside break that stays below.	H
+32	Failed breakout as an exit	Exit an existing long when an upside break closes back below resistance.	Keep holding from the same decision time.	H
+33	Double-bottom confirmation	Buy after two tests of a low and a subsequent break above the intervening high.	Single-bottom breaks of an intervening high.	H
+34	Head-and-shoulders exit	Exit a long when a confirmed head-and-shoulders formation breaks its neckline.	An ordinary support break on an existing long.	H
+35	Outside-candle reversal	Buy a bullish reversal that trades beyond both edges of the preceding candle.	Bullish reversal candles within the previous range.	H
+36	Long lower wick with confirmation	Buy after price clears the high of a closed candle with a long lower wick.	Other candle-high breaks.	H
+37	Session average reclaimed	Buy when price regains true session VWAP and holds above it.	A reclaim that fails to hold.	T
+38	Return to a high-volume price	During a range, test buying below the most-traded price and exiting at its return.	Time exit from the same entry.	T
+39	Reversal after an extreme hour	Buy one hour after a bottom-percentile hourly move.	Cash during the same period.	H
+40	Two failed attempts to push lower	Buy a break of the intervening high after a heavier second sell-off fails to make a lower low.	One failed low without a second test.	H
+41	Persistent bid imbalance	Buy after sustained bid-heavy depth and confirming aggressive buys.	Similar spread and depth without imbalance.	B
+42	Buyers repeatedly lifting offers	Buy after buyers consume successive offers and measure the move remaining.	Matched buying bursts without a price step.	B
+43	Offers disappearing ahead of buying	Distinguish removed offers from executed offers before an advance.	Trade-driven depletion at similar depth.	O
+44	Buyers absorbing heavy selling	Test sales hitting replenished bids with little price loss followed by an upward trade.	Heavy selling without replenishment or reversal.	B
+45	Sellers absorbing heavy buying	Test exiting an existing long after buying fails against replenishing offers.	Continue holding from the same time.	B
+46	Large trade with lasting impact	Buy after an exceptional aggressive buy retains its price impact.	Large trades with a transient impact.	B
+47	Spread normalises after a shock	Enter after a widened spread recovers and the initial price direction persists.	Immediate entry at the wide spread.	B
+48	Liquidity rebuilds after a sweep	Compare recovery after a multi-level bid sweep with fast and slow depth replenishment.	Sweeps with slow rebuilding.	B
+49	Passive bid with a time limit	Rest a bid until timeout, retain unfilled cases and measure post-fill drift.	Immediate buy or cash on the same eligible signals.	B
+50	Two-sided market making	Quote both sides with queue uncertainty, inventory limits and end-of-window liquidation.	One-sided quoting and cash.	B
+51	Two-venue breakout confirmation	Buy when both venues clear their own range highs close in time.	Only the first venue breaking.	V
+52	Single-venue false breakout	Test exiting a long when only one venue breaks upward.	Keep holding on the same event.	V
+53	One exchange leads the other	Test whether the lagging venue's offer remains executable after a move on the leader, in both directions.	Lagged entry or same-venue response with matched latency.	V
+54	Executable price arbitrage	Test simultaneously buying the cheaper offer and selling the dearer bid, with prefunded inventory.	Cash after both fees, leg risk and rebalancing.	V
+55	Persistent venue premium	Test convergence after a venue premium persists beyond ordinary variation.	Premiums of similar size without persistence.	V
+56	Cross-venue selling exhaustion	Buy recovery when aggressive sales hit both venues but only one sets a new low.	Both venues making fresh lows.	V
+57	Cross-venue volume migration	Test whether a shift in traded volume predicts which venue moves first.	Ordinary venue shares at the same hours.	V
+58	Conflicting order flow	Test waiting for agreement after aggressive buying and selling disagree across exchanges.	Immediate entry at disagreement.	V
+59	Route one signal to the cheaper book	Choose a venue using executable cost at the requested size and check the fill after delay.	Always use the designated primary venue.	V
+60	Split a larger order across venues	Split an order over both books with a fixed routing rule and compare fill cost at each size.	Lowest-cost feasible single-venue execution.	V
+61	Nasdaq leads BTC	Buy BTC for an hour after a Nasdaq surge while BTC is flat.	Similar BTC hours without the Nasdaq surge.	X
+62	Semiconductor strength	Test whether broad semiconductor gains predict BTC beyond Nasdaq gains.	Nasdaq-only signals at matched hours.	X
+63	Dollar weakness confirmation	Buy a BTC break when a broad dollar index falls.	Similar BTC breaks with a stable dollar.	X
+64	Treasury-yield shock	Test BTC continuation and reversal after an unusual intraday yield move.	Ordinary yield changes at that time.	X
+65	Gold versus BTC relative strength	When both rise, buy the relatively stronger instrument.	Equal-weight exposure to the two.	X
+66	ETH leads BTC	Buy BTC after ETH breaks its range while BTC remains flat.	Matched flat BTC observations without an ETH break.	X
+67	Broad crypto participation	Buy BTC strength confirmed by a preselected liquid basket.	BTC momentum alone.	X
+68	BTC strength during an equity sell-off	Test a break above the pre-selloff BTC high when equities fall but BTC holds.	BTC breaks during ordinary equity sessions.	X
+69	Mining shares lead BTC	Test whether a miner basket predicts BTC after controlling for the broad equity market.	Broad-equity response alone.	X
+70	BTC/GBP versus sterling movement	Separate sterling translation from BTC/GBP movement and test residual continuation.	The unadjusted BTC/GBP signal.	X
+71	Inflation surprise	Trade the confirmed BTC response to first-published US CPI versus pre-release consensus after spreads settle.	Matched release hours with little surprise.	E
+72	Jobs-report disagreement	Test reversal when payroll and unemployment surprises disagree.	Reports where the two surprises agree.	E
+73	Central-bank rate surprise	Trade follow-through after a decision differs from pre-decision expectations.	Decisions matching expectations.	E
+74	Press conference reverses the statement	Trade the second direction when the press conference reverses the initial rate-statement response.	Maintain the first direction.	E
+75	UK inflation and GBP gold	Test GBP gold after UK CPI surprises and sterling moves once the gold spread settles.	Currency-only move or ordinary releases.	E
+76	Retail-sales surprise	Test broad equity continuation when a sales surprise and yield reaction agree.	Sales surprises without yield confirmation.	E
+77	Oil inventory surprise	Test an oil instrument's confirmation of an unexpected build or draw.	Unconfirmed inventory surprises.	E
+78	Earnings surprise with market confirmation	Buy post-open strength when both earnings and guidance beat timestamped expectations.	Positive earnings without guidance confirmation.	E
+79	Good news, weak price	Exit an existing position if a positive company surprise fails to hold its initial advance.	Keep holding after the same release.	E
+80	First reaction versus delayed entry	Compare entries five and thirty minutes after a fixed release class, with executable spreads.	The alternative delay on identical releases.	E
+81	Gold during London–New York overlap	Buy a London morning high break during the overlap and exit before the instrument closes.	Other overlap observations in the same gold instrument.	I
+82	Silver catches up with gold	Buy silver after it lags a gold surge and its own price and spread confirm.	Silver strength without a prior gold lead.	X
+83	Oil trend after the US open	Buy oil when the early US move agrees with its preceding European session.	Early US oil moves with disagreement.	I
+84	GBP/USD London breakout	Trade a London break of the Asian FX range using executable GBP/USD quotes.	Matching London observations inside the range.	I
+85	EUR/GBP after UK-specific news	Compare EUR/GBP with GBP/USD following a UK release that moves sterling against both.	The alternative pair, costed in a common currency.	E
+86	Sector leadership	Select the strongest liquid sector ETF in the morning and hold to the close.	The broad market ETF over the same hours.	X
+87	Market breadth confirmation	Buy an index ETF breakout when many contemporaneous constituents advance.	Index breakouts with weak breadth.	U
+88	Stock outperforming its sector	Buy a stock setting a new intraday high while its sector is flat.	The sector ETF on exactly the same hours.	U
+89	Equity opening-gap continuation	Buy a positive opening gap holding above the opening range on strong volume.	Comparable gaps without confirmation.	I
+90	Pairs divergence	Trade a historical pair's spread divergence with both legs funded and short borrow costed.	Hold the hedged pair at ordinary spread levels.	P
+91	Multiweek breakout	Buy a 20-day closing high and leave at a 10-day closing low.	Passive exposure to the same asset and cash.	D
+92	Monthly trend decision	At month-end switch between an asset and cash using a trailing long average.	Passive holding and cash.	D
+93	Relative-strength rotation	At month-end hold the strongest in a fixed liquid universe, or cash if all have negative momentum.	Equal-weight exposure to the same universe.	D
+94	Volatility-scaled trend	Reduce the size of a trend position when recent volatility rises.	The same trend rule at unscaled size.	D
+95	Trend with separate entry and exit thresholds	Require more strength to open than to continue holding a trend.	The same trend model with one boundary.	D
+96	Earnings drift over several weeks	Buy a basket of released positive earnings surprises for a fixed multiday hold.	Matched non-surprise companies in the same period.	E
+97	Gold trend with real-yield confirmation	Require positive gold trend and declining real yields.	Gold trend alone.	X
+98	Commodity calendar spread	Trade departures from seasonal relationships between two delivery months, with rolls.	Same calendar spread without the seasonal signal.	F
+99	Diversified trend following	Apply a common trend rule to BTC, gold and broad equities.	Single-market trend and equal-weight passive exposure.	D
+100	Cash versus an active portfolio	Switch BTC and cash only when a prospective benefit estimate exceeds transaction costs.	Continuing the current holding and passive BTC.	D
