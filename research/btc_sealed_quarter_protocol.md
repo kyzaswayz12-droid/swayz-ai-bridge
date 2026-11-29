@@ -21,3 +21,11 @@ No changes to the live services or trial ledger are needed. Review the December 
 Sample every five minutes on a fixed UTC grid. For both sides and both venues, sweep up to ten arrival book levels for 0.001 BTC using the same timestamp offsets and book eligibility as the forward trial. Report price cost, assumed fees and all-in cost distributions per venue and side, along with coverage. The grid estimates small-order costs. Concurrent sides and venues, and nearby timestamps, can share market conditions. Use the actual dip-trial paper attempts to check agreement with the reconstruction at their exact timestamps.
 
 Use the already captured trade prints for the passive study. Reconstruct the frozen wait-policy bid from the completed Coinbase candles and observe each venue for 24 hours. Record the first print at or below the bid and the first print at least 5 bps through it. Require verified continuous archive coverage for the wait window. Measure 1h and 6h midpoint drift from the trade-through timestamp relative to the limit, using fresh books. Counts describe price touches and trade-throughs. Queue priority and hypothetical fills remain unobserved. Keep this research outside the existing forward trial.
+
+From an extracted checkout of the study revision on Droplet 2, run the following read-only command for a UTC interval with retained captures.
+
+```bash
+python3 -B -m trading.btc_book_execution_study /var/lib/swayz-market-capture --start 2026-12-01T00:00:00Z --end 2026-12-02T00:00:00Z --ledger /var/lib/swayz-forward-dip/trial.sqlite3
+```
+
+For the passive replay, add `--candles` and a December Coinbase hourly CSV with `bucket_start_seconds` and `close` columns. Include the December warm-up and select an end time after the last signal's full 24-hour wait and 6-hour drift window. The collector stores both streams in a 512 MiB rolling archive. Retain the finalized book and trade segments together for any window that should remain reproducible after eviction.

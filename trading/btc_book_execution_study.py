@@ -12,12 +12,14 @@ import sqlite3
 from statistics import mean
 
 from .btc_forward_execution_audit import audit, describe, measure
-from .btc_style_research import HOUR
-from .btc_swing_entry_placebo import data_regimes
-from .btc_swing_regime_followup import LIMIT_VOL_MULTIPLIER, PRICE_THROUGH, WAIT
 from .depth_replay import POLICY, VENUES
-from .forward_paper_dip import ARRIVAL_OFFSET, END, FIRST_SIGNAL, LAG, START, SUBMIT_OFFSET, endpoint
+from .forward_paper_dip import ARRIVAL_OFFSET, END, FIRST_SIGNAL, HOUR, LAG, START, SUBMIT_OFFSET, endpoint
 from .live_paper_score import MINUTE, SECOND, _ARCHIVE, market_inputs
+
+
+WAIT = 24 * HOUR
+LIMIT_VOL_MULTIPLIER = 0.5
+PRICE_THROUGH = Decimal("0.0005")
 
 
 def grid(directory, start, end, step):
@@ -62,7 +64,7 @@ def print_touches(directory, slots):
                     for slot in ordered[first:last]:
                         limit = slots[slot]
                         found = results[venue][slot]
-                        for key, level in (("touch", limit), ("through", limit * (1 - Decimal(str(PRICE_THROUGH))))):
+                        for key, level in (("touch", limit), ("through", limit * (1 - PRICE_THROUGH))):
                             if price <= level and (key not in found or at < found[key]):
                                 found[key] = at
         except FileNotFoundError:
@@ -84,13 +86,22 @@ def december_candles(path):
 
 def passive(directory, candles, start, end):
     slots = {}
-    for at, (up, volatility, _) in data_regimes(candles).items():
+    for at in sorted(candles):
         submit = at + LAG
-        if (max(start, FIRST_SIGNAL) <= at and submit < END and submit + WAIT + 6 * HOUR < end
-                and up and candles[at-HOUR][1] < candles[at-25*HOUR][1]):
-            limit = candles[at-HOUR][1] * Decimal(str(1 - LIMIT_VOL_MULTIPLIER * volatility))
-            if limit > 0:
-                slots[submit * SECOND] = limit
+        if not (max(start, FIRST_SIGNAL) <= at and submit < END and submit + WAIT + 6 * HOUR < end):
+            continue
+        last = at - HOUR
+        first = last - 168 * HOUR
+        if any(t not in candles for t in range(first, last + HOUR, HOUR)):
+            continue
+        close = candles[last][1]
+        if not candles[first][1] < close < candles[last - WAIT][1]:
+            continue
+        closes = [float(candles[t][1]) for t in range(last - WAIT, last + HOUR, HOUR)]
+        volatility = sum((right / left - 1)**2 for left, right in zip(closes, closes[1:]))**0.5
+        limit = close * Decimal(str(1 - LIMIT_VOL_MULTIPLIER * volatility))
+        if limit > 0:
+            slots[submit * SECOND] = limit
     if not slots:
         return []
     touches = print_touches(directory, slots)
