@@ -1,0 +1,23 @@
+[Unit]
+Description=Swayz read-only public BTC/USD market capture
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=swayz-market-capture
+StateDirectoryMode=0700
+WorkingDirectory=/opt/swayz/market-capture
+ExecStart=/opt/swayz/market-capture/.venv/bin/python -B -m trading.live_market_capture capture --output /var/lib/swayz-market-capture
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
