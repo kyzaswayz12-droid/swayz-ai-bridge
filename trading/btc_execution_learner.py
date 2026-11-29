@@ -27,7 +27,8 @@ FEATURES = (
 )
 
 
-def read_snapshots(paths):
+def read_snapshots(paths, *, last_second=1):
+    sample_seconds = {58, 59, *range(last_second + 1)}
     rows = defaultdict(list)
     for path in paths:
         with path.open(encoding="utf-8", newline="") as stream:
@@ -35,7 +36,7 @@ def read_snapshots(paths):
                 if row["split"] == "held_out":
                     continue
                 seconds = int(row["available_at_us"]) // SECOND
-                if seconds % 60 not in (58, 59, 0, 1):
+                if seconds % 60 not in sample_seconds:
                     continue
                 split = data_split(datetime.fromtimestamp(seconds, timezone.utc).date())
                 if split != "final_test":
