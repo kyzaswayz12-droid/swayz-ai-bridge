@@ -44,7 +44,7 @@ def first(mask, day):
     return mask & (mask.groupby(day).cumsum() == 1)
 
 
-def signals(bars):
+def signals(bars, *, prospective=False):
     o, h, l, c, v = (bars[k] for k in FIELDS)
     t = bars.index
     london = t.tz_convert("Europe/London")
@@ -96,11 +96,16 @@ def signals(bars):
     range_n = h.where((hour >= 8) & (hour <= 9)).groupby(local_day).transform("count")
     london_elig = (weekday < 5) & (hour >= 10) & (hour <= 13) & (range_n == 2)
     london_break = first((c > range_hi) & london_elig, local_day)
-    cutoff = relvol[london_break & (t >= START) & (t + HOUR < SPLIT)].quantile(0.75)
-    if not np.isfinite(cutoff):
-        raise ValueError(
-            "Need earlier London breakouts to fit the relative-volume cutoff"
-        )
+    if prospective:
+        # Calibrate #11 only from completed prior breakouts in the new paper stream.
+        past = relvol[london_break].dropna().expanding(min_periods=20).quantile(0.75)
+        cutoff = past.reindex(t, method="ffill").shift()
+    else:
+        cutoff = relvol[london_break & (t >= START) & (t + HOUR < SPLIT)].quantile(0.75)
+        if not np.isfinite(cutoff):
+            raise ValueError(
+                "Need earlier London breakouts to fit the relative-volume cutoff"
+            )
     on_break = c > dh
     overnight = h.where(hour < 8).groupby(local_day).transform("max")
     overnight_n = h.where(hour < 8).groupby(local_day).transform("count")

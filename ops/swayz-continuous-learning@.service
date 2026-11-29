@@ -1,0 +1,22 @@
+[Unit]
+Description=Swayz paper scenario learning (%i)
+After=swayz-market-capture.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/swayz/continuous-learning
+StateDirectory=swayz-continuous-learning
+StateDirectoryMode=0700
+Environment="OPENBLAS_NUM_THREADS=1" "OMP_NUM_THREADS=1"
+Environment="SWAYZ_BTC_SIZES=0.001 0.01 0.1" "SWAYZ_COINBASE_FEE=50" "SWAYZ_KRAKEN_FEE=80"
+EnvironmentFile=-/etc/default/swayz-continuous-learning
+ExecStart=/opt/swayz/continuous-learning/.venv/bin/python -B -m trading.scenarios.continuous %i --sizes $SWAYZ_BTC_SIZES --coinbase-fee-bps ${SWAYZ_COINBASE_FEE} --kraken-fee-bps ${SWAYZ_KRAKEN_FEE}
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ReadOnlyPaths=/var/lib/swayz-market-capture /var/lib/swayz-scenario-inbox
+Nice=10
+UMask=0077
