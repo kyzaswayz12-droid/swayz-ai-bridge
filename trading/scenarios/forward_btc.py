@@ -1,0 +1,296 @@
+"""BTC/USD paper decisions from finalized captures, priced on later minute marks."""
+
+import json
+from decimal import Decimal
+
+from trading.depth_replay import POLICY, VENUES, sweep
+from trading.live_paper_score import market_inputs
+
+from .forward_ledger import decide, encode, resolve
+
+MINUTE = 60
+SECOND_US = 1000000
+GRACE = 2 * 3600
+DEFAULT_FEES = {
+    "coinbase": 50.0,
+    "kraken": 80.0,
+}  # Frozen research assumptions, bps per side.
+
+
+def collect_marks(db, captures, now, boundary):
+    # Recover recent missing marks after downtime as well as the two exact clocks of pending trades.
+    begin = max(boundary + MINUTE, now - 20 * MINUTE)
+    clocks = set(range((begin + 59) // 60 * 60, now // 60 * 60 + 1, 60))
+    for r in db.execute(
+        """SELECT entry,due FROM decisions d WHERE due>=? AND entry<=?
+                         AND json_extract(plan,'$.source')='capture'
+                         AND NOT EXISTS (SELECT 1 FROM outcomes o WHERE o.seq=d.seq)""",
+        (now - GRACE, now),
+    ):
+        clocks.update(t for t in r if boundary < t <= now)
+    if not clocks:
+        return
+    complete = {
+        r[0]
+        for r in db.execute(
+            "SELECT at FROM marks WHERE at BETWEEN ? AND ? GROUP BY at HAVING count(*)=2",
+            (min(clocks), max(clocks)),
+        )
+    }
+    probes = sorted(t * SECOND_US - 1 for t in clocks - complete)
+    if not probes:
+        return
+    books, volumes = market_inputs(captures, probes, probes, depth=10)
+    for probe in probes:
+        for venue in VENUES:
+            book = books[venue].get(probe)
+            volume = volumes.get((venue, probe))
+            at = (probe + 1) // SECOND_US
+            reason = None
+            if book is None:
+                reason = "missing_book"
+            elif not 0 <= probe - book.received_us <= POLICY.max_quote_age_us:
+                reason = "stale_book"
+            elif book.bids[0][0] >= book.asks[0][0]:
+                reason = "locked_or_crossed"
+            elif volume is None:
+                reason = "missing_trade_coverage"
+            if reason:
+                db.execute(
+                    "INSERT OR REPLACE INTO unavailable VALUES (?,?,?)",
+                    (at, venue, reason),
+                )
+                continue
+            db.execute("DELETE FROM unavailable WHERE at=? AND venue=?", (at, venue))
+            levels = {
+                side: [[str(p), str(q)] for p, q in getattr(book, side)]
+                for side in ("asks", "bids")
+            }
+            db.execute(
+                "INSERT OR IGNORE INTO marks VALUES (?,?,?,?)",
+                ((probe + 1) // SECOND_US, venue, encode(levels), float(volume)),
+            )
+
+
+def walk(book, side, size):
+    levels = [(Decimal(p), Decimal(q)) for p, q in book[side]]
+    requested = Decimal(str(size))
+    filled, value, _ = sweep(levels, requested)
+    if filled < requested:
+        return None
+    return float(value / filled)
+
+
+def mid(book):
+    return (float(book["asks"][0][0]) + float(book["bids"][0][0])) / 2
+
+
+def observations(db, now, sizes, fees):
+    last = db.execute(
+        "SELECT max(at) FROM (SELECT at FROM marks GROUP BY at HAVING count(*)=2)"
+    ).fetchone()[0]
+    if last is None or not 0 <= now - last <= 600:
+        return "awaiting_fresh_BTC_books_and_prints"
+    rows = db.execute(
+        "SELECT * FROM marks WHERE at BETWEEN ? AND ? ORDER BY at", (last - 3600, last)
+    )
+    history = {v: {} for v in VENUES}
+    for row in rows:
+        history[row["venue"]][row["at"]] = (json.loads(row["book"]), row["volume"])
+    books = {v: history[v][last][0] for v in VENUES}
+    features = {}
+    for v, b in books.items():
+        features[v + "_spread_bps"] = (
+            10000 * (float(b["asks"][0][0]) - float(b["bids"][0][0])) / mid(b)
+        )
+        features[v + "_volume"] = history[v][last][1]
+    features["venue_gap_bps"] = 10000 * (
+        mid(books["kraken"]) / mid(books["coinbase"]) - 1
+    )
+    for size in sizes:
+        observe_size(db, now, last, size, fees, books, history, features)
+    return "BTC_observed"
+
+
+def observe_size(db, now, last, size, fees, books, history, features):
+    entry = (now // 60 + 2) * 60
+    # One immutable scope per size, fee pair, and policy revision.
+    scope = [
+        "BTC/USD",
+        "BTC",
+        "USD",
+        size,
+        fees["coinbase"],
+        fees["kraken"],
+        "forward-v1",
+    ]
+    plan = {"source": "capture", "known_at": last, "quantity": size, "fees": fees}
+
+    def save(sid, event, hold, policy, control, attributes=features):
+        decide(
+            db,
+            sid=sid,
+            scope=scope,
+            event=event,
+            now=now,
+            entry=entry,
+            due=entry + hold,
+            features=attributes,
+            plan=dict(plan, policy=policy, comparator=control),
+        )
+
+    ask = {v: walk(b, "asks", size) for v, b in books.items()}
+    # BTC starter. Price a long and cash at every observation, including paper sit-outs.
+    save(0, str(last), 3600, "coinbase", "cash")
+    if all(p is not None for p in ask.values()):
+        cheap = min(ask, key=lambda v: ask[v] * (1 + fees[v] / 10000))
+        # One-sided routing cost against the decision-time primary midpoint.
+        save(
+            59,
+            str(last),
+            60,
+            cheap,
+            "coinbase",
+            dict(
+                features,
+                size_cost_gap_bps=10000 * (ask["kraken"] / ask["coinbase"] - 1),
+            ),
+        )
+    ranges = {}
+    for v in VENUES:
+        if all(t in history[v] for t in range(last - 300, last, 60)):
+            ranges[v] = max(mid(history[v][t][0]) for t in range(last - 300, last, 60))
+    if len(ranges) == 2 and mid(books["coinbase"]) > ranges["coinbase"]:
+        dual = mid(books["kraken"]) > ranges["kraken"]
+        # Confirmation filter versus taking every primary break at the same size.
+        save(
+            51,
+            str(last),
+            3600,
+            "coinbase" if dual else "cash",
+            "coinbase",
+            dict(features, confirmed=float(dual)),
+        )
+    # A new closed external bar can activate a cross-market scenario without modifying the job.
+    for sid, topic in ((61, "QQQ.hourly"), (66, "ETH-USD.hourly")):
+        bar = db.execute(
+            "SELECT * FROM bars WHERE topic=? AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 1",
+            (topic, now - 900, now),
+        ).fetchone()
+        if bar is None or bar["at"] > last:
+            continue
+        closed = bar["at"]
+        primary = history["coinbase"]
+        # The BTC return is aligned to the external close, not the time this job happens to run.
+        if closed - 3600 not in primary or closed not in primary:
+            # A close just before 'last' may need one earlier point outside the recent history.
+            old = db.execute(
+                "SELECT book FROM marks WHERE venue='coinbase' AND at=?",
+                (closed - 3600,),
+            ).fetchone()
+            if closed not in primary or old is None:
+                continue
+            previous = mid(json.loads(old[0]))
+        else:
+            previous = mid(primary[closed - 3600][0])
+        btc_move = mid(primary[closed][0]) / previous - 1
+        if abs(btc_move) >= 0.001:
+            continue
+        bar_data = json.loads(bar["data"])
+        move = bar_data["close"] / bar_data["open"] - 1
+        if sid == 61:
+            trigger = move > 0.003
+        else:
+            prior = db.execute(
+                "SELECT at,data FROM bars WHERE topic=? AND at>=? AND at<? ORDER BY at",
+                (topic, closed - 6 * 3600, closed),
+            ).fetchall()
+            if [r["at"] for r in prior] != list(range(closed - 6 * 3600, closed, 3600)):
+                continue
+            trigger = bar_data["close"] > max(
+                json.loads(r["data"])["high"] for r in prior
+            )
+        if trigger or sid == 66 or abs(move) < 0.001:
+            save(
+                sid,
+                str(closed),
+                3600,
+                "coinbase",
+                "cash",
+                dict(
+                    features,
+                    external_move=move,
+                    btc_move=btc_move,
+                    trigger=float(trigger),
+                ),
+            )
+
+
+def payoff(v, decision, marks, plan):
+    q, fees = plan["quantity"], plan["fees"]
+    if v == "cash":
+        return 0.0
+    ask = walk(marks[v, decision["entry"]], "asks", q)
+    if ask is None:
+        return None
+    if plan.get("position_at_decision") == "long":
+        early = walk(marks[v, decision["entry"]], "bids", q)
+        late = walk(marks[v, decision["due"]], "bids", q)
+        if early is None or late is None:
+            return None
+        return 10000 * (late / early - 1)
+    paid = ask * (1 + fees[v] / 10000)
+    if decision["sid"] == 59:
+        ref = mid(marks["coinbase", plan["known_at"]])
+        return 10000 * (1 - paid / ref)
+    bid = walk(marks[v, decision["due"]], "bids", q)
+    if bid is None:
+        return None
+    return 10000 * (bid * (1 - fees[v] / 10000) / paid - 1)
+
+
+def settle(db, now):
+    rows = db.execute(
+        """SELECT * FROM decisions d WHERE due<=? AND json_extract(plan,'$.source')='capture'
+                       AND NOT EXISTS (SELECT 1 FROM outcomes o WHERE o.seq=d.seq) ORDER BY due""",
+        (now,),
+    ).fetchall()
+    for r in rows:
+        plan = json.loads(r["plan"])
+        clocks = {r["entry"]} if r["sid"] == 59 else {r["entry"], r["due"]}
+        if r["sid"] == 59:
+            clocks.add(plan["known_at"])
+        marks = {
+            (m["venue"], m["at"]): json.loads(m["book"])
+            for t in clocks
+            for m in db.execute("SELECT * FROM marks WHERE at=?", (t,))
+        }
+        if any((v, t) not in marks for v in VENUES for t in clocks):
+            if now >= r["due"] + GRACE:
+                resolve(
+                    db,
+                    r,
+                    now,
+                    "incomplete",
+                    {"reason": "missing_entry_or_exit_book_or_print_coverage"},
+                )
+            continue
+
+        policy, control = (
+            payoff(plan[k], r, marks, plan) for k in ("policy", "comparator")
+        )
+        if policy is None or control is None:
+            resolve(db, r, now, "incomplete", {"reason": "insufficient_visible_depth"})
+        else:
+            resolve(
+                db,
+                r,
+                now,
+                "complete",
+                {
+                    "entry_market_at": r["entry"],
+                    "exit_market_at": None if r["sid"] == 59 else r["due"],
+                },
+                policy,
+                control,
+            )

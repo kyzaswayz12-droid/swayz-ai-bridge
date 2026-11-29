@@ -1,0 +1,10 @@
+[Unit]
+Description=Review shadow predictions and refit eligible Swayz paper models
+
+[Timer]
+OnCalendar=*-*-* 03:19:00 UTC
+Persistent=yes
+Unit=swayz-continuous-learning@train.service
+
+[Install]
+WantedBy=timers.target
