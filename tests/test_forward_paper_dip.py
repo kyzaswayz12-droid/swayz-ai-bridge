@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from trading.btc_forward_execution_audit import audit
 from trading.depth_replay import Depth, VENUES
 from trading.execution_checks import SECOND_US
 from trading.forward_paper_dip import (
@@ -74,3 +75,13 @@ class ForwardPaperDipTests(unittest.TestCase):
                 self.assertEqual(done["late_exits"], 2)
                 self.assertEqual(done["venue_net_usd"]["coinbase"], "0.797999")
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 6)
+                report = audit(db)
+                self.assertEqual(len(report["round_trips"]), 2)
+                for trade in report["round_trips"]:
+                    self.assertTrue(trade["entry_lag_matches_manifest"])
+                    self.assertEqual(trade["late_seconds"], 3 * HOUR)
+                    self.assertLess(trade["uk_public_taker_scenario"]["net_usd"],
+                                    trade["frozen_26bps_reference"]["net_usd"])
+                for venue in VENUES:
+                    self.assertEqual(report["venues"][venue]["on_time_cost_scenarios"]["closed"], 0)
+                    self.assertEqual(report["venues"][venue]["late_cost_scenarios"]["scored"], 1)
