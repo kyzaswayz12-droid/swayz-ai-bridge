@@ -176,10 +176,14 @@ def passive_summary(rows):
     for venue in VENUES:
         observations = [r for r in rows if r["venue"] == venue]
         resting = [r for r in observations if r["state"] == "resting"]
+        touches = sum(r["touch_us"] is not None for r in resting)
+        through = sum(r["through_us"] is not None for r in resting)
         output[venue] = {
             "counts": dict(Counter(r["state"] for r in observations)),
-            "touches": sum(r["touch_us"] is not None for r in resting),
-            "trade_throughs": sum(r["through_us"] is not None for r in resting),
+            "base_trade_throughs": through,
+            "base_trade_through_rate_ceiling": through / len(resting) if resting else None,
+            "upper_bound_touches": touches,
+            "upper_bound_touch_rate_ceiling": touches / len(resting) if resting else None,
             "drift_1h_bps": distribution([r["drift_1h_bps"] for r in resting if "drift_1h_bps" in r]),
             "drift_6h_bps": distribution([r["drift_6h_bps"] for r in resting if "drift_6h_bps" in r]),
         }
@@ -197,6 +201,18 @@ def utc(value):
     return int(dt.timestamp())
 
 
+def grid_summary(rows):
+    groups = {}
+    for venue in VENUES:
+        for side in ("buy", "sell"):
+            selected = [r for r in rows if (r["venue"], r["side"]) == (venue, side)]
+            groups[f"{venue}_{side}"] = {
+                "counts": dict(Counter(r["state"] for r in selected)),
+                "all_in_bps": distribution([r["all_in_bps"] for r in selected if r["state"] == "filled"]),
+            }
+    return groups
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("captures", type=Path)
@@ -209,15 +225,7 @@ def main():
     if not args.captures.is_dir() or args.start >= args.end or args.step_seconds < 1:
         parser.error("Require a capture directory, increasing times and a positive grid step")
     rows = grid(args.captures, args.start, args.end, args.step_seconds)
-    groups = {}
-    for venue in VENUES:
-        for side in ("buy", "sell"):
-            selected = [r for r in rows if (r["venue"], r["side"]) == (venue, side)]
-            groups[f"{venue}_{side}"] = {
-                "counts": dict(Counter(r["state"] for r in selected)),
-                "all_in_bps": distribution([r["all_in_bps"] for r in selected if r["state"] == "filled"]),
-            }
-    result = {"grid_summary": groups, "grid": rows}
+    result = {"grid_summary": grid_summary(rows), "grid": rows}
     if args.candles:
         result["passive"] = passive(args.captures, december_candles(args.candles), args.start, args.end)
         result["passive_summary"] = passive_summary(result["passive"])

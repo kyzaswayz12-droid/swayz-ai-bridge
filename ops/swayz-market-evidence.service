@@ -1,0 +1,15 @@
+[Unit]
+Description=Preserve finalized BTC/USD paper trial evidence
+
+[Service]
+Type=oneshot
+TimeoutStartSec=300
+WorkingDirectory=/opt/swayz/market-evidence
+StateDirectory=swayz-market-evidence
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B -m trading.market_evidence /var/lib/swayz-market-capture --destination /var/lib/swayz-market-evidence
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077
