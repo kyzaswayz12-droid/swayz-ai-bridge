@@ -24,7 +24,7 @@ def iso(at):
     return datetime.fromtimestamp(at, timezone.utc).isoformat()
 
 
-def evaluate(candles, rows, selects, start, end):
+def evaluate(candles, rows, selects, start, end, *, fee_rate=POLICY.fee_rate, slippage=CANDLE_SLIPPAGE):
     if end > utc_day(FINAL_TEST_FROM.isoformat()):
         raise ValueError("Final test remains reserved")
     prices = {at: bar[0] for at, bar in candles.items() if start <= at < end}
@@ -45,7 +45,7 @@ def evaluate(candles, rows, selects, start, end):
             entry_unpriced += 1
             pending_until = opened
             continue
-        buy_cost = prices[opened] * (1 + CANDLE_SLIPPAGE) * SIZE * (1 + POLICY.fee_rate)
+        buy_cost = prices[opened] * (1 + slippage) * SIZE * (1 + fee_rate)
         exit_index = bisect_left(observed, scheduled_exit)
         actual_exit = observed[exit_index] if exit_index < len(observed) else None
         pending_until = actual_exit if actual_exit is not None else end
@@ -54,7 +54,7 @@ def evaluate(candles, rows, selects, start, end):
             if at not in prices:
                 mark_count += 1
                 continue
-            proceeds = prices[at] * (1 - CANDLE_SLIPPAGE) * SIZE * (1 - POLICY.fee_rate)
+            proceeds = prices[at] * (1 - slippage) * SIZE * (1 - fee_rate)
             mark_pnl = proceeds - buy_cost
             marks.append(mark_pnl)
             equity = running + mark_pnl

@@ -4,6 +4,15 @@ from trading.btc_swing_single_position import D, HOLD, HOUR, LAG, evaluate
 
 
 class SwingSinglePositionTests(unittest.TestCase):
+    def test_higher_costs_reprice_the_same_trade(self):
+        candles = {hour * HOUR: (D(100), D(100), D(1)) for hour in range(200)}
+        rows = [(0, {})]
+        baseline = evaluate(candles, rows, lambda _: True, 0, 200 * HOUR)
+        stressed = evaluate(candles, rows, lambda _: True, 0, 200 * HOUR,
+                            fee_rate=D("0.002"), slippage=D("0.0006"))
+        self.assertEqual(stressed["trades"][0]["exit_utc"], baseline["trades"][0]["exit_utc"])
+        self.assertLess(D(stressed["net_closed_usd"]), D(baseline["net_closed_usd"]))
+
     def test_overlapping_signals_are_skipped(self):
         candles = {hour * HOUR: (D(100 + hour), D(100), D(1)) for hour in range(200)}
         rows = [(hour * HOUR, {}) for hour in (0, 1, 2, 73, 74)]
