@@ -91,7 +91,7 @@ class DevelopmentDispatcherTests(unittest.TestCase):
             approval = ProviderDispatch("slack-" + "a"*24, "swayzprovider20261128a",
                                         "b"*64, 2000, "Add risk tests")
             proposal = "c"*64
-            policy = {"development": {}, "approval_db": "approvals", "control_auth_key": "key",
+            policy = {"development": {"repository": "/approved"}, "approval_db": "approvals", "control_auth_key": "key",
                       "image_digest": "image", "owner": "owner", "channel": "channel", "armed_at": 0}
             context = {"description": approval.task}
             baseline = {"risk.py": b"limit = 5\n"}
