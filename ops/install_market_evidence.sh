@@ -1,15 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 install_root=/opt/swayz/market-evidence
 captures=/var/lib/swayz-market-capture
 evidence=/var/lib/swayz-market-evidence
 
+# Validate the release in isolation before touching the existing installation.
+(cd "$source_root" && python3 -I -S -B -c 'import sys; from pathlib import Path; from tempfile import TemporaryDirectory; sys.path.insert(0, "."); from trading.market_evidence import grid; tmp = TemporaryDirectory(); grid(Path(tmp.name), 0, 1, 1)')
+
 systemctl is-active swayz-market-capture.service
 test -d "$captures"
 install -d -m 0700 "$install_root" "$evidence"
 if [[ -e "$install_root/trading" ]]; then
+    diff -qr -x __pycache__ -x forward_paper_dip.py -x live_paper_score.py "$source_root/trading" "$install_root/trading"
+    installed_module="$install_root/trading/forward_paper_dip.py"
+    installed_score="$install_root/trading/live_paper_score.py"
+    if [[ -e "$installed_module" ]]; then
+        cmp "$source_root/trading/forward_paper_dip.py" "$installed_module"
+    fi
+    if ! cmp -s "$source_root/trading/live_paper_score.py" "$installed_score"; then
+        [[ $(git hash-object "$installed_score") == 7826d46f0b015f9950474cbb196896bc55152def ]]
+        install -m 0644 "$source_root/trading/live_paper_score.py" "$installed_score"
+    fi
+    if [[ ! -e "$installed_module" ]]; then
+        install -m 0644 "$source_root/trading/forward_paper_dip.py" "$installed_module"
+    fi
     diff -qr -x __pycache__ "$source_root/trading" "$install_root/trading"
 else
     cp -a "$source_root/trading" "$install_root/trading"
@@ -34,6 +51,6 @@ PY
 install -m 0644 "$source_root/ops/swayz-market-evidence.service" /etc/systemd/system/
 install -m 0644 "$source_root/ops/swayz-market-evidence.timer" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now swayz-market-evidence.timer
 systemctl start swayz-market-evidence.service
+systemctl enable --now swayz-market-evidence.timer
 systemctl is-active swayz-market-evidence.timer
