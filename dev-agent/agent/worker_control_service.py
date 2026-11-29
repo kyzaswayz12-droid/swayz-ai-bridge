@@ -38,6 +38,9 @@ class WorkerControlService:
         if action == "status":
             return {"action": "status", "stopped": self.stop.is_stopped(),
                     "worker_health": "not_verified"}
+        if action == "suggest":
+            return {"action": "suggest", "recent_outcomes": self.journal.recent_slack_outcomes(),
+                    "development_enabled": self.development_approvals is not None}
         if action in ("approve_label_validator", "approve_development"):
             store = self.development_approvals if action == "approve_development" else self.approvals
             if store is None:
