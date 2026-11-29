@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 
 from .control_authentication import verify_control_request
+from .development_routing import ROUTES
 
 
 SLACK_JOB = re.compile(r"slack-[a-f0-9]{24}")
@@ -81,7 +82,7 @@ def _publish_once(directory, name, data, *, mode=0o600, group=None):
 
 
 def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_reviewed=None,
-                  solution_scope=None):
+                  solution_scope=None, recommend=None):
     """Persist the claim before side effects and never rerun an uncertain attempt."""
     context = {
         "slack_job": approval.slack_job, "provider_job": approval.provider_job,
@@ -92,6 +93,14 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_r
     if solution_scope is not None:
         context["solution_scope"] = solution_scope
     _publish_once(claims, approval.slack_job + ".claim.json", context)
+    if recommend is not None:
+        try:
+            route = recommend(approval)
+        except (OSError, ValueError):
+            route = None
+        if route in ROUTES:
+            context["routing_recommendation"] = route
+            context["routing_observed_at_utc"] = datetime.now(timezone.utc).isoformat()
     try:
         result = run_provider(approval)
         state = result.get("state")
