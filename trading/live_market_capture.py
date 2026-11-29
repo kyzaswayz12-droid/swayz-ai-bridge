@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import csv
 from datetime import datetime, timezone
+from contextlib import nullcontext
 from decimal import Decimal
 import gzip
 import json
@@ -12,6 +13,7 @@ from time import time_ns
 from uuid import uuid4
 from zlib import crc32
 
+from .capture_storage import CaptureStorage
 from .depth_replay import VENUES, eligibility, sample_books, sweep
 
 URLS = {"coinbase": "wss://ws-feed.exchange.coinbase.com", "kraken": "wss://ws.kraken.com/v2"}
@@ -136,7 +138,7 @@ class Feed:
         return rows, []
 
 
-async def capture_session(venue, directory, rotate_seconds, connect, stop=None):
+async def capture_session(venue, directory, rotate_seconds, connect, stop=None, storage=None):
     from websockets.exceptions import WebSocketException
 
     loop = asyncio.get_running_loop()
@@ -150,13 +152,18 @@ async def capture_session(venue, directory, rotate_seconds, connect, stop=None):
     last_book = loop.time()
     previous_received = 0
     socket_open = False
+    usable = True
+
+    def open_archive(path):
+        if storage is not None:
+            return storage.open(path)
+        return gzip.open(path, "xt", encoding="utf-8", newline="")
     try:
         async with connect(URLS[venue], open_timeout=8, max_size=16 * 1024 * 1024) as socket:
             socket_open = True
             for subscription in subscriptions(venue):
                 await socket.send(json.dumps(subscription))
-            with gzip.open(pending[0], "xt", encoding="utf-8", newline="") as books, \
-                 gzip.open(pending[1], "xt", encoding="utf-8", newline="") as trades:
+            with open_archive(pending[0]) as books, open_archive(pending[1]) as trades:
                 book_writer, trade_writer = csv.writer(books), csv.writer(trades)
                 book_writer.writerow(BOOK_FIELDS)
                 trade_writer.writerow(TRADE_FIELDS)
@@ -188,23 +195,31 @@ async def capture_session(venue, directory, rotate_seconds, connect, stop=None):
         reason = type(error).__name__
     except OSError as error:
         if socket_open:
+            usable = False
+            reason = type(error).__name__
             raise
         reason = type(error).__name__
     except asyncio.CancelledError:
         reason = "shutdown"
         raise
     finally:
+        finalized = []
         for path, partial, count in zip(paths, pending, counts):
-            if count:
+            if usable and count:
                 partial.rename(path)
+                finalized.append(path)
+            elif storage is not None:
+                storage.discard(partial)
             else:
                 partial.unlink(missing_ok=True)
+        if storage is not None and finalized:
+            storage.finalize(prefix.name, finalized)
         print(json.dumps({"venue": venue, "book_rows": counts[0], "trade_rows": counts[1], "reason": reason,
                           "session": prefix.name}), flush=True)
     return reason, counts[0]
 
 
-async def collect(directory, seconds, rotate_seconds):
+async def collect(directory, seconds, rotate_seconds, storage=None):
     from websockets import connect
 
     stop = asyncio.Event()
@@ -212,7 +227,7 @@ async def collect(directory, seconds, rotate_seconds):
     async def worker(venue):
         delay = 1
         while not stop.is_set():
-            reason, rows = await capture_session(venue, directory, rotate_seconds, connect, stop)
+            reason, rows = await capture_session(venue, directory, rotate_seconds, connect, stop, storage)
             if reason == "rotation":
                 delay = 1
             elif not stop.is_set():
@@ -274,6 +289,7 @@ def main():
     capture.add_argument("--output", type=Path, required=True)
     capture.add_argument("--seconds", type=int)
     capture.add_argument("--rotate-seconds", type=int, default=3600)
+    capture.add_argument("--max-storage-mib", type=int)
     replay = commands.add_parser("paper-check")
     for venue in URLS:
         replay.add_argument("--" + venue, type=Path, required=True)
@@ -285,7 +301,12 @@ def main():
         if not 5 <= args.rotate_seconds <= 3600 or (args.seconds is not None and args.seconds < 1):
             parser.error("Rotate interval must be 5–3600 seconds and capture duration must be positive")
         args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
-        asyncio.run(collect(args.output, args.seconds, args.rotate_seconds))
+        if args.max_storage_mib is not None and args.max_storage_mib < 1:
+            parser.error("Capture storage cap must be at least 1 MiB")
+        storage = (CaptureStorage(args.output, args.max_storage_mib * 1024 * 1024)
+                   if args.max_storage_mib is not None else None)
+        with storage.locked() if storage is not None else nullcontext():
+            asyncio.run(collect(args.output, args.seconds, args.rotate_seconds, storage))
 
 
 if __name__ == "__main__":
