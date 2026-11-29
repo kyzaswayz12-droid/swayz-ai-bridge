@@ -20,6 +20,15 @@ index increased 3.5 percent before seasonal adjustment.
 
 
 class CpiReleaseTests(unittest.TestCase):
+    def test_explicitly_unavailable_annual_cpi_does_not_hide_monthly_release(self):
+        html = SUMMER.replace(
+            "Over the last 12 months, the all items\nindex increased 3.5 percent before seasonal adjustment.",
+            "BLS cannot publish 12-month percent changes for June 2026 for indexes with missing data.",
+        )
+        release = parse_cpi_release(html, date(2026, 7, 14))
+        self.assertEqual(release.monthly_change_percent_sa, Decimal("-0.4"))
+        self.assertIsNone(release.annual_change_percent_nsa)
+
     @patch("trading.market_sources.fetch_json")
     def test_coinbase_reaction_uses_closes_only_after_their_minute_ends(self, fetch):
         release = parse_cpi_release(SUMMER, date(2026, 7, 14))

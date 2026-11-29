@@ -55,7 +55,7 @@ class CpiRelease:
     observation_month: str
     published_at_utc: datetime
     monthly_change_percent_sa: Decimal
-    annual_change_percent_nsa: Decimal
+    annual_change_percent_nsa: Decimal | None
 
     def as_of(self, at):
         if at.tzinfo is None:
@@ -84,27 +84,36 @@ def parse_cpi_release(html, release_date):
     if local.date() != release_date:
         raise ValueError("BLS embargo date does not match the requested archive date")
 
-    lead = text[period.end():period.end() + 1200]
+    summary = text[period.end():period.end() + 4000]
+    lead = summary[:1200]
     monthly = MONTHLY.search(lead)
     annual = ANNUAL.search(lead)
-    if not monthly or not annual or monthly.end() > annual.start():
+    no_annual = re.search(
+        r"BLS cannot publish 12-month percent changes for " + re.escape(period.group(1)),
+        summary, re.I,
+    )
+    if not monthly or (annual is None and no_annual is None) or (annual and monthly.end() > annual.start()):
         raise ValueError("BLS archive is missing the expected headline CPI changes")
     observation = datetime.strptime(period.group(1).title(), "%B %Y").date()
     return CpiRelease(
         BLS_ARCHIVE + release_date.strftime("cpi_%m%d%Y.htm"), release_id,
         observation.strftime("%Y-%m"), local.replace(tzinfo=ZoneInfo("America/New_York")).astimezone(timezone.utc),
-        signed_change(monthly), signed_change(annual),
+        signed_change(monthly), signed_change(annual) if annual else None,
     )
 
 
-def fetch_cpi_release(release_date):
-    url = BLS_ARCHIVE + release_date.strftime("cpi_%m%d%Y.htm")
+def fetch_bls_html(url):
     request = Request(url, headers={"Accept": "text/html", "User-Agent": "SwayzMarketResearch/1"})
     with urlopen(request, timeout=15) as response:
         payload = response.read(MAX_RELEASE_BYTES + 1)
     if len(payload) > MAX_RELEASE_BYTES:
         raise ValueError("BLS archive exceeded the size limit")
-    return parse_cpi_release(payload.decode("utf-8"), release_date)
+    return payload.decode("utf-8")
+
+
+def fetch_cpi_release(release_date):
+    url = BLS_ARCHIVE + release_date.strftime("cpi_%m%d%Y.htm")
+    return parse_cpi_release(fetch_bls_html(url), release_date)
 
 
 def market_reaction(release, quotes):
@@ -137,7 +146,10 @@ def market_reaction(release, quotes):
 
 
 def coinbase_trade_reaction(release, product):
-    published = release.published_at_utc
+    return coinbase_trade_window(release.published_at_utc, product)
+
+
+def coinbase_trade_window(published, product):
     cutoffs = [published + timedelta(minutes=minutes) for minutes in WINDOWS_MINUTES]
     closes = coinbase_minute_closes(product, published - timedelta(minutes=1), cutoffs[-1])
     baseline = closes.get(published)
