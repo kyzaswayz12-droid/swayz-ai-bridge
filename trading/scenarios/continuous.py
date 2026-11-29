@@ -10,6 +10,7 @@ from . import forward_btc as btc
 from .forward_feeds import ingest, requirements, setup
 from .forward_hourly import candle, hourly_decisions
 from .forward_ledger import database, number, resolve, start, train
+from .forward_prints import collect_prints, observe_prints
 
 ROOT = Path("/var/lib/swayz-continuous-learning")
 CAPTURES = Path("/var/lib/swayz-market-capture")
@@ -52,6 +53,9 @@ def status(db, now, detail=False):
             )
         )
         answer["unavailable_minutes_by_reason"] = counts("unavailable", "reason")
+        answer["captures_checkpointed"] = db.execute(
+            "SELECT count(*) FROM capture_progress"
+        ).fetchone()[0]
         fresh = (
             len(answer["newest_book"]) == 2
             and min(answer["newest_book"].values()) >= now - 600
@@ -60,6 +64,11 @@ def status(db, now, detail=False):
             topics.update(("coinbase.depth", "kraken.depth"))
             # For #51/#59 the native paper adapter schedules and prices a future arrival.
             topics.add("paper.arrival")
+        for (venue,) in db.execute(
+            "SELECT DISTINCT venue FROM print_minutes WHERE at BETWEEN ? AND ?",
+            (now - 600, now),
+        ):
+            topics.update((venue + ".trades", "btc.trades", "btc.intraday"))
         by_id = dict(db.execute("SELECT sid,count(*) FROM decisions GROUP BY sid"))
         answer["scenarios"] = {
             sid: {
@@ -82,9 +91,22 @@ def status(db, now, detail=False):
         ]
         answer["latest_lessons"] = [
             dict(r)
-            for r in db.execute("""SELECT sid,event,policy,control,
-            json_extract(detail,'$.better_choice') AS better_choice,json_extract(detail,'$.regret_bps') AS regret_bps
-            FROM outcomes JOIN decisions USING(seq) WHERE status='complete' ORDER BY learned_at DESC LIMIT 5""")
+            for r in db.execute(
+                """SELECT sid,event,policy,control,
+            json_extract(detail,'$.better_choice') AS better_choice,json_extract(detail,'$.regret_bps') AS regret_bps,
+            json_extract(prediction,'$.action') AS action,json_extract(detail,'$.lesson') AS lesson
+            FROM outcomes JOIN decisions USING(seq) WHERE status='complete' ORDER BY learned_at DESC LIMIT 5"""
+            )
+        ]
+        answer["latest_reviews"] = [
+            {
+                "model": row["id"],
+                "scope": json.loads(row["scope"]),
+                **json.loads(row["review"]),
+            }
+            for row in db.execute(
+                "SELECT id,scope,review FROM models WHERE review IS NOT NULL ORDER BY born DESC,id LIMIT 10"
+            )
         ]
     return answer
 
@@ -115,12 +137,36 @@ def run(db, command, captures, inbox, sizes, fees, clock=time.time, detail=False
                 "SELECT coalesce(max(seq),0) FROM decisions"
             ).fetchone()[0]
             btc.collect_marks(db, captures, now, boundary)
-            candle(db, captures, now, boundary)
+            collect_prints(db, captures)
+            # Closed hours recovered after downtime can warm up today's features.
+            # Only the current clock below can issue a new decision.
+            hours = db.execute(
+                """
+                SELECT ((at-1)/3600+1)*3600 AS closed FROM marks
+                WHERE venue='coinbase' AND at<=?
+                GROUP BY closed HAVING count(*)=60
+                EXCEPT SELECT at FROM bars WHERE topic='btc.hourly'
+                ORDER BY 1""",
+                (now // 3600 * 3600,),
+            ).fetchall()
+            for (closed,) in hours:
+                candle(db, captures, now, boundary, closed=closed)
             now = int(clock())
             ingest(db, inbox, now, boundary)
             now = int(clock())
             state = btc.observations(db, now, sizes, fees)
-            if state == "BTC_observed":
+            observe_prints(db, now, sizes, fees)
+            fresh_venues = {
+                r[0]
+                for r in db.execute(
+                    "SELECT DISTINCT venue FROM marks WHERE at BETWEEN ? AND ?",
+                    (now - 600, now),
+                )
+            }
+            if fresh_venues and state != "BTC_observed":
+                state = "BTC_observed_without_synchronized_pair"
+            if "coinbase" in fresh_venues:
+                btc.cross_observations(db, now, sizes, fees)
                 hourly_decisions(db, now, sizes, fees)
             btc.settle(db, now)
             for r in db.execute(
@@ -136,7 +182,12 @@ def run(db, command, captures, inbox, sizes, fees, clock=time.time, detail=False
                     {"reason": "connector_outcome_overdue_24h"},
                 )
             db.execute("DELETE FROM marks WHERE at<?", (now - 2 * 86400,))
+            db.execute("DELETE FROM print_minutes WHERE at<?", (now - 2 * 86400,))
             db.execute("DELETE FROM unavailable WHERE at<?", (now - 2 * 86400,))
+            db.execute(
+                "DELETE FROM capture_progress WHERE scanned_through<?",
+                (now - 91 * 86400,),
+            )
             db.execute("DELETE FROM bars WHERE at<?", (now - 91 * 86400,))
             db.execute(
                 "DELETE FROM frames WHERE expires<? AND event NOT IN (SELECT event FROM windows)",

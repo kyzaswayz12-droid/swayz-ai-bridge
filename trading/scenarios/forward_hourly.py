@@ -16,8 +16,9 @@ from .hourly import signals
 HOUR = 3600
 
 
-def candle(db, captures, now, boundary):
-    closed = now // HOUR * HOUR
+def candle(db, captures, now, boundary, *, closed=None):
+    if closed is None:
+        closed = now // HOUR * HOUR
     opened = closed - HOUR
     if (
         opened < boundary
@@ -120,9 +121,7 @@ def hourly_decisions(db, now, sizes, fees):
         arm = (
             "signal"
             if signal.iloc[-1]
-            else "control"
-            if control.iloc[-1] and sid != 39
-            else None
+            else "control" if control.iloc[-1] and sid != 39 else None
         )
         if arm is None:
             continue
@@ -161,6 +160,11 @@ def hourly_decisions(db, now, sizes, fees):
                 "position_at_decision": "long" if exiting else "cash",
                 "policy": "cash" if exiting else "coinbase",
                 "comparator": "coinbase" if exiting else "cash",
+                "actions": (
+                    {"policy": "exit", "comparator": "hold"}
+                    if exiting
+                    else {"policy": "enter", "comparator": "sit_out"}
+                ),
             }
             decide(
                 db,

@@ -200,6 +200,16 @@ def handle(db, r, now, boundary, needs):
         quantity = r["quantity"]
         if not number(quantity) or quantity <= 0:
             raise ValueError("Invalid quantity")
+        actions = r.get("actions")
+        if actions is not None and (
+            not isinstance(actions, dict)
+            or set(actions) != {"policy", "comparator"}
+            or any(
+                action not in ("enter", "sit_out", "exit", "hold")
+                for action in actions.values()
+            )
+        ):
+            raise ValueError("Invalid paper action pair")
         facts, attributes, sources = {}, {}, {}
         for topic in needs[sid]:
             row = db.execute(
@@ -237,6 +247,8 @@ def handle(db, r, now, boundary, needs):
             features=attributes,
             plan={
                 "source": "connector",
+                "venue": scope[1],
+                **({"actions": actions} if actions is not None else {}),
                 "evidence": sources,
                 "facts": facts,
                 "quantity": quantity,
