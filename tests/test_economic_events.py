@@ -2,8 +2,9 @@ from datetime import date, timedelta
 from decimal import Decimal
 from io import StringIO
 import unittest
+from unittest.mock import patch
 
-from trading.economic_events import market_reaction, parse_cpi_release
+from trading.economic_events import coinbase_trade_reaction, market_reaction, parse_cpi_release
 
 
 SUMMER = """<h1>Consumer Price Index News Release</h1><pre>
@@ -19,6 +20,26 @@ index increased 3.5 percent before seasonal adjustment.
 
 
 class CpiReleaseTests(unittest.TestCase):
+    @patch("trading.market_sources.fetch_json")
+    def test_coinbase_reaction_uses_closes_only_after_their_minute_ends(self, fetch):
+        release = parse_cpi_release(SUMMER, date(2026, 7, 14))
+        event_second = int(release.published_at_utc.timestamp())
+        fetch.return_value = [
+            [event_second + 900, 70, 80, 72, 80, 12],
+            [event_second + 840, 95, 105, 101, 98, 8],
+            [event_second, 100, 104, 100, 102, 5],
+            [event_second - 60, 90, 100, 91, 100, 9],
+            [event_second - 120, 92, 97, 92, 95, 5],
+        ]
+        reaction = coinbase_trade_reaction(release, "BTC-USD")
+        self.assertEqual(reaction["pre_release"]["close"], Decimal("100"))
+        one, five, fifteen = reaction["post_release"]
+        self.assertEqual(one["price_change_percent"], Decimal("2"))
+        self.assertEqual(five["status"], "missing_candle")
+        self.assertEqual(fifteen["price_change_percent"], Decimal("-2"))
+        self.assertIn("granularity=60", fetch.call_args.args[0])
+        self.assertIs(fetch.call_args.kwargs["parse_float"], Decimal)
+
     def test_publication_time_observes_eastern_daylight_saving(self):
         summer = parse_cpi_release(SUMMER, date(2026, 7, 14))
         self.assertEqual(summer.published_at_utc.isoformat(), "2026-07-14T12:30:00+00:00")
