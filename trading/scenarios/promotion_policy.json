@@ -1,0 +1,12 @@
+{
+  "version": "paper-promotion-v1",
+  "registered_utc": "2026-11-29T16:41:00Z",
+  "prospective_start_utc": "2026-12-01T00:00:00Z",
+  "training": {"min_nonoverlap": 120, "min_utc_dates": 28, "min_new_for_refit": 60},
+  "review": {"min_nonoverlap": 200, "min_elapsed_days": 56, "min_utc_weeks": 8, "per_spec_per_utc_quarter": 1,
+             "effect_bps": 40, "planning_z": 3, "power_z": 0.84},
+  "gross": {"random_schedules": 2000, "regime_block_days": 14, "bootstrap_week_draws": 5000, "central_interval": 0.90, "lower_bound_strictly_above_bps": 0},
+  "net": {"weekly_block_lower_bound_strictly_above_bps": 0, "max_best_fraction_trimmed": 0.05, "worst_tail_fraction": 0.05, "max_week_share": 0.40},
+  "multiplicity": {"method": "Benjamini-Hochberg", "fdr": 0.10, "family": "all specifications enrolled by monthly close, including deferred or ineligible reviews at p=1"},
+  "cost_route": {"max_verified_fee_bps_per_side": 17, "scope": "separate non-paper gate; no execution authority"}
+}
