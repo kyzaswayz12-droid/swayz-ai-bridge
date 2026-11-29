@@ -1,0 +1,10 @@
+[Unit]
+Description=Record and settle forward BTC/USD dip paper decisions
+
+[Timer]
+OnCalendar=*-*-* *:*:35
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
