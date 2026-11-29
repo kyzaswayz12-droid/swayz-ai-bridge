@@ -6,7 +6,7 @@ Entry is scheduled 3,600 seconds after the decision, with existing submission an
 
 ## Historical comparison on identical priced trades
 
-2019–2022, 272 trades, 0.001 BTC fixed size. These are absolute returns rather than the matched-random figure. The fixed-BTC break-even fee with 3 bps per side of other costs is **21.00 bps per side**. The approximately 17 bps comparative fee budget comes from the 40 bps gross difference versus matched random entries.
+2019–2022, 272 trades, 0.001 BTC fixed size. These are absolute returns rather than the matched-random figure. The fixed-BTC break-even fee with 3 bps per side of other costs is **21.00 bps per side**. The approximately 17 bps reference fee budget comes from the original development matched-coverage sample's +40.08 bps mean gross per priced trade, with 3 bps per side of other costs. Its +24.75 bps gross difference versus matched random entries is a separate statistic.
 
 | Fee scenario | Fee per side | Modeled round-trip friction | Mean net bps per trade | Fixed-size net USD |
 |---|---:|---:|---:|---:|
@@ -34,7 +34,7 @@ The isolated process-kill rehearsal starts the real paper tick, terminates it wi
 
 A nonempty service start and exit timestamp at or after the latest timer trigger is required to count it as executed. Also inspect the evidence journal for a scheduled period with positive copied_pairs and zero evicted_before_copy. See the run timestamps and copy counts printed by the installer.
 
-Use 3 December at 12:00 UTC as the proposed reboot window, with console access available. Reboot only from the Droplet console or a connection you can restore. After reconnecting, check NTP, collector service, persistent timers, service start and exit timestamps, evidence copy counts, and the archived gap around boot. Before the first December signal the live ledger is expected to have zero positions. The synthetic and crash rehearsals provide the in-flight position and duplicate-entry checks.
+The operator rehearsal window is 3 December at 12:00 UTC, with a reminder scheduled and console access required. Reboot only from the Droplet console or a connection you can restore. After reconnecting, check NTP, collector service, persistent timers, service start and exit timestamps, evidence copy counts, and the archived gap around boot. Before the first December signal the live ledger is expected to have zero positions. The synthetic and crash rehearsals provide the in-flight position and duplicate-entry checks.
 
 To verify Slack before 5 December, configure the existing watchdog webhook privately on Droplet 2. With approval for the chosen channel, send a test using a separate temporary watchdog state directory. This tests the real webhook without touching production heartbeats or stopping collection.
 

@@ -1,6 +1,6 @@
 # BTC/USD promotion gate and operational closeout
 
-Registered 29 November 2026. Promotion is closed at the current 0.001 BTC size. Reopen consideration only when a verifiable account-specific route can deliver fees of about 17 bps per side or less at that intended size and liquidity, with spread, slippage and any funding assessed separately. Passing this fee gate permits further evaluation. December paper P&L cannot override the gate. The 17 bps fee ceiling is the matched-entry comparative budget. The historical absolute break-even remains about 21 bps per side at 3 bps other friction. Preserve the frozen 26 bps round-trip calculation under the report label High-volume-tier assumption. The separately scored public entry tier remains the base economic sensitivity.
+Registered 29 November 2026. Promotion is closed at the current 0.001 BTC size. Reopen consideration only when a verifiable account-specific route can deliver fees of about 17 bps per side or less at that intended size and liquidity, with spread, slippage and any funding assessed separately. Passing this fee gate permits further evaluation. December paper P&L cannot override the gate. The 17 bps reference fee ceiling uses the development sample's +40.08 bps mean gross per priced trade. The registration defines how each new replay recomputes its period fee ceilings. The historical absolute break-even remains about 21 bps per side at 3 bps other friction. Preserve the frozen 26 bps round-trip calculation under the report label High-volume-tier assumption. The separately scored public entry tier remains the base economic sensitivity.
 
 The controlling dated decision, fee formula and candidate replay requirements are recorded in the [December trial registration](btc_december_trial_readiness.md).
 
@@ -18,7 +18,7 @@ cd /var/lib/swayz-market-evidence && test -s capture-2026-11-29.sha256 && sha256
 
 ### Reboot rehearsal
 
-Proposed window is 3 December 2026 at 12:00 UTC. Use a reconnectable console and start just before the five-minute boundary so the copy timer has a scheduled tick to catch up. Mark the planned gap before rebooting.
+Operator rehearsal window is 3 December 2026 at 12:00 UTC. A reminder is scheduled. The reboot is performed manually from the reconnectable console. Use a reconnectable console and start just before the five-minute boundary so the copy timer has a scheduled tick to catch up. Mark the planned gap before rebooting.
 
 ```bash
 date +%s > /var/lib/swayz-market-evidence/december-reboot-start && systemctl reboot
