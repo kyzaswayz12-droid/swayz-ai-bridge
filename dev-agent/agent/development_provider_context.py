@@ -11,6 +11,10 @@ from .collaboration_cost_preview import MAX_TASK_BYTES
 _FIELDS = {"description", "receipt_sha256", "source_files", "editable_files", "stop_generation"}
 
 
+class DevelopmentContextTooLarge(ValueError):
+    pass
+
+
 def validate_development_paths(paths):
     for path in paths:
         if not isinstance(path, str) or len(path) > 180 or not PATH.fullmatch(path):
@@ -44,7 +48,7 @@ def encode_development_context(context):
     encoded = json.dumps({**context, "editable_files": sorted(editable)},
                          sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     if len(encoded.encode("ascii")) > MAX_TASK_BYTES:
-        raise ValueError("Development context exceeds the provider input allowance")
+        raise DevelopmentContextTooLarge("Development context exceeds the provider input allowance")
     return encoded
 
 

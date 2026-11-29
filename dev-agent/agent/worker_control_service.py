@@ -7,7 +7,7 @@ from .emergency_stop import EmergencyStop
 from .worker_journal import WorkerJournal
 from pathlib import Path
 from .slack_approval import SlackApprovalStore
-from .slack_provider_status import read_failure
+from .slack_provider_status import read_failure, read_review_patch
 
 
 class WorkerControlService:
@@ -90,6 +90,10 @@ class WorkerControlService:
             # The supervised worker records a pass with exit code 0 only after cleanup.
             if record is not None and record[:2] == ("passed", 0):
                 result["cleanup_verified"] = True
+                if self.development_approvals is not None and self.development_approvals.contains(request["job_id"]):
+                    review_patch = read_review_patch(request["job_id"])
+                    if review_patch is not None:
+                        result["review_patch"] = review_patch
             return result
         raise PermissionError("Unsupported control operation")
 

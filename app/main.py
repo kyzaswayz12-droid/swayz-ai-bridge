@@ -117,13 +117,18 @@ async def generate(provider: str, prompt: str) -> str:
         return "".join(part["text"] for part in response.json()["content"] if part["type"] == "text")
 
 
-async def post_message(channel: str, thread_ts: str, text: str) -> bool:
+async def post_message(channel: str, thread_ts: str, text: str, *, plain_text: bool = False) -> bool:
+    if plain_text and len(text) > MAX_REPLY_CHARS:
+        raise ValueError("Review patch exceeds the Slack reply limit")
+    payload = {"channel": channel, "thread_ts": thread_ts, "text": text[:MAX_REPLY_CHARS]}
+    if plain_text:
+        payload.update(mrkdwn=False, parse="none", unfurl_links=False, unfurl_media=False)
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
                 "https://slack.com/api/chat.postMessage",
                 headers={"Authorization": "Bearer " + require_env("SLACK_BOT_TOKEN")},
-                json={"channel": channel, "thread_ts": thread_ts, "text": text[:MAX_REPLY_CHARS]},
+                json=payload,
             )
             response.raise_for_status()
             result = response.json()

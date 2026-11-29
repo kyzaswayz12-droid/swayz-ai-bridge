@@ -15,7 +15,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.development_provider_context import (
-    context_digest, encode_development_context, validate_development_paths,
+    DevelopmentContextTooLarge, context_digest, encode_development_context, validate_development_paths,
 )
 from agent.protected_admission_writer import require_engaged_stop
 from agent.slack_provider_dispatch import dispatch_once, find_approval
@@ -74,6 +74,38 @@ def validate_development_policy(profile):
         raise PermissionError("Provider source must come from the pinned baseline")
 
 
+def select_development_context(approval, profile, stop_generation, baseline):
+    task = approval.task.lower()
+    words = set(re.findall(r"[a-z0-9]{3,}", task))
+    sources = {path: baseline[path].decode("utf-8") for path in profile["source_files"]}
+
+    def relevance(path):
+        filename = Path(path).name.lower()
+        path_words = set(re.findall(r"[a-z0-9]{3,}", path.lower()))
+        identifiers = set(re.findall(r"[a-z0-9]{3,}", sources[path].lower()))
+        return filename in task, len(words & path_words), len(words & identifiers)
+
+    context = {
+        "description": approval.task, "receipt_sha256": approval.receipt_sha256,
+        "stop_generation": stop_generation, "source_files": {},
+        "editable_files": profile["editable_files"],
+    }
+    for path in sorted(sources, key=relevance, reverse=True):
+        context["source_files"][path] = sources[path]
+        try:
+            encode_development_context(context)
+        except DevelopmentContextTooLarge:
+            del context["source_files"][path]
+            if relevance(path)[0]:
+                raise
+    context["editable_files"] = [
+        path for path in context["editable_files"]
+        if path not in baseline or path in context["source_files"]
+    ]
+    encode_development_context(context)
+    return context
+
+
 def development_inputs(approval, policy):
     profile = policy["development"]
     repo = Path(profile["repository"])
@@ -101,14 +133,11 @@ def development_inputs(approval, policy):
         if total > 4 * 1024 * 1024:
             raise PermissionError("Pinned Python baseline exceeds snapshot size limit")
         baseline[path] = subprocess.check_output([*git, "cat-file", "blob", blob], env=env, timeout=10)
-    context = {
-        "description": approval.task, "receipt_sha256": approval.receipt_sha256,
-        "stop_generation": policy["stop_generation"],
-        "source_files": {path: baseline[path].decode("utf-8") for path in profile["source_files"]},
-        "editable_files": profile["editable_files"],
-    }
-    encode_development_context(context)
-    return context, baseline
+    new_paths = sorted(set(profile["editable_files"]) - baseline.keys())
+    if new_paths and subprocess.check_output([*git, "ls-tree", profile["base_sha"], "--", *new_paths],
+                                              env=env, timeout=10):
+        raise PermissionError("Existing editable files must be included in the pinned baseline")
+    return select_development_context(approval, profile, policy["stop_generation"], baseline), baseline
 
 
 def trusted_root_file(path):
@@ -128,11 +157,26 @@ def provider_command(args, confirmation, *, timeout, context=None):
     payload = confirmation + "\n"
     if context is not None:
         payload += encode_development_context(context) + "\n"
-    result = subprocess.run(
-        args, input=payload, text=True, capture_output=True, check=True,
-        cwd=PROVIDER_ROOT, timeout=timeout,
-        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "PYTHONPATH": str(PROVIDER_ROOT)},
-    )
+    try:
+        result = subprocess.run(
+            args, input=payload, text=True, capture_output=True, check=True,
+            cwd=PROVIDER_ROOT, timeout=timeout,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "PYTHONPATH": str(PROVIDER_ROOT)},
+        )
+    except subprocess.CalledProcessError as error:
+        lines = (error.stderr or "").splitlines()
+        last_line = lines[-1] if lines else ""
+        http_status = re.fullmatch(r"RuntimeError: Provider HTTP status ([1-5][0-9]{2})", last_line)
+        if http_status:
+            reason = "http_status=" + http_status[1]
+        elif last_line in ("PermissionError: Incomplete privileged proof", "PermissionError: Invalid signed stop proof"):
+            reason = "stop_proof_rejected"
+        else:
+            safe_type = re.match(r"(?:[A-Za-z0-9_]+\.)*([A-Za-z]+(?:Error|Exception)):", last_line)
+            reason = "error=" + (safe_type[1] if safe_type else "unknown")
+        stage = "provider_worker" if "--execute-paid" in args else "grant"
+        print(f"SLACK_PROVIDER_SUBPROCESS_FAILED stage={stage} {reason}", file=sys.stderr)
+        raise
     output = result.stdout
     return json.loads(output[output.index("{"):])
 

@@ -1,5 +1,6 @@
 """Prepare a reviewed test for a held Slack job. Does not admit or execute it."""
 import argparse
+from difflib import unified_diff
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ from agent.development_provider_context import (
     context_digest, encode_development_context, validate_development_paths,
 )
 from agent.reviewed_provider_snapshot import SLACK_JOB, load_reviewed_plan
+from agent.slack_provider_status import MAX_PATCH_BYTES, publish_review_patch
 from agent.snapshot_reverification import verify_snapshot_before_execution
 from agent.worker_snapshot import prepare_readonly_snapshot
 from deployment.swayz_one_shot_window import CONFIG, protected_json
@@ -25,6 +27,30 @@ RESULTS = Path("/home/swayzdev/swayz-agent/data/provider-results")
 HELD_DB = Path("/var/lib/swayzcontrol/held/tasks.db")
 SNAPSHOT_ROOT = Path("/opt/swayz/approved-snapshots")
 METADATA_ROOT = Path("/opt/swayz/activation-stage/reviewed-provider-metadata")
+
+
+def reviewed_patch(baseline, changes):
+    def lines(content):
+        parts = content.split("\n")
+        return [line + "\n" for line in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+    patch = []
+    for path, new in sorted(changes.items()):
+        old = baseline.get(path)
+        if old == new:
+            continue
+        if old is None:
+            patch.extend((f"diff --git a/{path} b/{path}\n", "new file mode 100644\n"))
+        diff = unified_diff(lines(old.decode("utf-8")) if old is not None else [],
+                            lines(new.decode("utf-8")),
+                            fromfile=f"a/{path}" if old is not None else "/dev/null",
+                            tofile=f"b/{path}")
+        for line in diff:
+            patch.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
+    result = "".join(patch)
+    if not 0 < len(result.encode("utf-8")) <= MAX_PATCH_BYTES:
+        raise ValueError("Review patch is empty or exceeds the Slack delivery limit")
+    return result
 
 
 def open_checkpoint_dir(path, owner_uid):
@@ -79,6 +105,7 @@ def prepare(args, *, development_context=None, baseline_files=None):
     if os.path.lexists(snapshot) or os.path.lexists(metadata):
         raise FileExistsError("Job artefacts already exist")
     manifest = {"provider_job": args.provider_job, "proposal_sha256": plan.proposal_sha256}
+    changes = {change.path: change.content.encode("utf-8") for change in plan.changes}
     if development_context is None:
         if baseline_files is not None:
             raise PermissionError("Baseline files require approved development context")
@@ -94,7 +121,9 @@ def prepare(args, *, development_context=None, baseline_files=None):
             raise PermissionError("Provider context differs from the pinned baseline")
         approved_files = dict(baseline_files)
         manifest["development_context_sha256"] = context_digest(encoded)
-    approved_files.update({change.path: change.content.encode("utf-8") for change in plan.changes})
+        patch = reviewed_patch(baseline_files, changes)
+        manifest["patch_sha256"] = hashlib.sha256(patch.encode("utf-8")).hexdigest()
+    approved_files.update(changes)
     expected = {path: hashlib.sha256(content).hexdigest() for path, content in approved_files.items()}
     manifest["expected_hashes"] = expected
     manifest_sha = hashlib.sha256(
@@ -108,6 +137,8 @@ def prepare(args, *, development_context=None, baseline_files=None):
             target.write_bytes(code)
         prepare_readonly_snapshot(str(source), str(snapshot), expected_files=expected)
     verify_snapshot_before_execution(str(snapshot), expected)
+    if development_context is not None:
+        publish_review_patch(args.job, plan.base_sha, patch)
 
     data = {"job_id": args.job, "commit_sha": plan.base_sha, "manifest_sha256": manifest_sha,
             "snapshot": str(snapshot), "snapshot_root": str(SNAPSHOT_ROOT),

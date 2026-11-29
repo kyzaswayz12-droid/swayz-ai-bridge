@@ -69,6 +69,13 @@ class RemoteControlClient:
         if action == "job_status" and (data.get("job_id") != job_id or
                                        data.get("state") not in ({"not_found", "held", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked"} | PROVIDER_FAILURE_MESSAGES.keys())):
             raise ValueError("Invalid worker job state")
+        if action == "job_status" and "review_patch" in data:
+            review = data["review_patch"]
+            if (data["state"] != "passed" or data.get("cleanup_verified") is not True
+                    or not isinstance(review, dict) or set(review) != {"base_sha", "patch"}
+                    or not isinstance(review["base_sha"], str) or not re.fullmatch(r"[a-f0-9]{40}", review["base_sha"])
+                    or not isinstance(review["patch"], str) or not 0 < len(review["patch"].encode("utf-8")) <= 3000):
+                raise ValueError("Invalid worker review patch")
         if action == "develop" and (data.get("job_id") != job_id or data.get("state") != "queued"):
             raise ValueError("Development admission not confirmed")
         if action in ("stage", "approve_label_validator", "approve_development") and (data.get("job_id") != job_id or data.get("state") != "held"):

@@ -10,10 +10,48 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from deployment import swayz_dispatch_slack_provider as dispatcher
+from deployment.swayz_prepare_reviewed_provider_job import reviewed_patch
 from agent.slack_provider_dispatch import ProviderDispatch
 
 
 class DevelopmentDispatcherTests(unittest.TestCase):
+    def test_context_prioritises_relevant_code_when_all_sources_do_not_fit(self):
+        profile = {
+            "source_files": ["large_helper.py", "label.py"],
+            "editable_files": ["large_helper.py", "label.py", "tests/test_label.py"],
+        }
+        baseline = {
+            "large_helper.py": b"# unrelated\n" * 400,
+            "label.py": b"def normalize_label(value):\n    return value\n",
+        }
+        approval = SimpleNamespace(task="Fix normalize_label to trim whitespace", receipt_sha256="b" * 64)
+        context = dispatcher.select_development_context(approval, profile, 7, baseline)
+        self.assertEqual(set(context["source_files"]), {"label.py"})
+        self.assertEqual(context["editable_files"], ["label.py", "tests/test_label.py"])
+
+    def test_full_review_patch_applies_to_the_pinned_bytes(self):
+        baseline = {"label.py": b"def normalize_label(value):\r\n    return value"}
+        changes = {
+            "label.py": b"def normalize_label(value):\r\n    return value.strip()\r\n",
+            "tests/test_label.py": b"# Regression test\n",
+            "tests/__init__.py": b"",
+        }
+        patch = reviewed_patch(baseline, changes)
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            for name, contents in baseline.items():
+                (repo / name).write_bytes(contents)
+            subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch.encode(),
+                           check=True, cwd=repo)
+            for name, contents in changes.items():
+                self.assertEqual((repo / name).read_bytes(), contents)
+
+    def test_review_patch_never_truncates_or_reports_a_noop(self):
+        with self.assertRaises(ValueError):
+            reviewed_patch({"label.py": b"old\n"}, {"label.py": b"x" * 4000})
+        with self.assertRaises(ValueError):
+            reviewed_patch({"label.py": b"old\n"}, {"label.py": b"old\n"})
+
     def test_pinned_revision_supplies_the_context_and_baseline(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory).resolve()
