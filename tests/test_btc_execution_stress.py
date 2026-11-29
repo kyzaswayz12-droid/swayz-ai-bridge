@@ -14,6 +14,7 @@ class ExecutionStressTests(unittest.TestCase):
             header = "available_at_utc,venue,split\n"
             data.write_text(header + "2026-06-01T01:00:00+00:00,coinbase,fit\n"
                             + "2026-07-01T01:00:00+00:00,coinbase,validation\n"
+                            + "2026-08-01T00:00:00+00:00,kraken,validation\n"
                             + "2026-08-01T01:00:00+00:00,kraken,validation\n", encoding="utf-8")
             for cohort, expected in (("new_dates", "2026-08-01"), ("new_seconds", "2026-07-01")):
                 with self.subTest(cohort=cohort):

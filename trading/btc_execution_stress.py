@@ -31,6 +31,10 @@ def load_cohort(features, model, cohort):
                     or key in seen or row["venue"] not in VENUES or at.date() >= FINAL_TEST_FROM):
                 raise ValueError("Invalid venue minute or reserved period in stress inputs")
             seen.add(key)
+            # A minute closing at midnight can come from the previous archive.
+            # These intraminute probes would require a continuous next-day feed.
+            if at.hour == 0 and at.minute == 0:
+                continue
             if cohort == "new_dates" and day not in fit_days | validation_days:
                 windows.append((at, row))
             elif cohort == "new_seconds" and row["split"] == "validation" and day in validation_days:
