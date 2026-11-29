@@ -2,6 +2,24 @@
 
 Registered on 29 November 2026, before the first eligible December signal. The starting rule and paper parameters are the manifest from deployed revision `e66f1f92d70131cf9370d7b9ede85ab4d490d013`, with canonical SHA-256 `f6bb0117a0b44813c2d63b72f7a120e5d6196f240d95fb290dc553184debffc0`. Save the exact manifest and source hashes in the evidence store when applying readiness logging. Label the actual recording time. This records the pre-existing armed rule retrospectively.
 
+## Promotion decision registered 29 November 2026
+
+The first eligible signal is 8 December 2026 at 01:00 UTC. Run the 72-hour BTC/USD spot rule as an execution and evidence-coverage benchmark. The fixed-size historical result is negative at the applicable public UK entry-taker scenarios. Promotion stays closed at 0.001 BTC. A favourable December result cannot change this gate. Keep the frozen 26 bps round-trip calculation under the High-volume-tier assumption label. Preserve the separately scored public entry-tier scenarios.
+
+A candidate must first show an account-specific, verifiable fee route at its intended size. Express all inputs in basis points. For equal fees on both legs the screening ceiling is:
+
+```text
+maximum_fee_per_side = (gross_per_round_trip - net_72h_funding_paid) / 2 - other_cost_per_side
+```
+
+For the reference spot screen, use about 40 bps gross comparative advantage over matched random entries, zero funding and 3 bps per side of non-fee execution costs. That gives a fee budget of about 17 bps per side. This is a comparative screening budget. The independently measured historical absolute P&L break-even is a separate statistic. For asymmetric legs, compare the sum of the two fees against gross less net funding and the sum of both legs' other costs.
+
+For a perpetual, use that contract's own tradeable price history, execution spread, size-dependent impact and funding observations. Apply signed funding at each settlement inside the position's actual 72-hour holding window. Estimate it conditional on the rule's signal times and long exposure. Use spot/perpetual basis data for any spot-linked signal or cross-instrument comparison. Include any incremental basis effect relevant to that construction once, since the contract's own price return already reflects its basis movement. Do not transplant the spot gross result or its 3 bps execution allowance.
+
+For a volume tier, document eligibility at the proposed size and turnover. Use the collector's time-matched order books to price both legs at the proposed size, with size-dependent impact, venue coverage and stress conditions. If recorded depth cannot price the required size, the route remains unverified. Do not extrapolate the 0.001 BTC replay.
+
+Meeting the screen authorizes a separate paper replay only. Before that replay, freeze its cost and data rules. Report 2018 and 2022 separately where the candidate instrument has comparable data. If it lacks coverage, identify the missing regime and use any other separately defined bear periods without substituting spot returns. Live promotion requires a separate decision based on that evaluation. Higher-frequency and order-book signal development remains deferred.
+
 ## Signal and outages
 
 Use only the 169 required completed Coinbase hourly closes. Write a terminal `data_gap` decision for a valid HTTP response with malformed or incomplete closed-candle data and skip the hour. Transport faults may retry within the original ten-minute decision window. Missed signal hours are recorded and never backfilled. The current forming candle has no role. Research reports normally enumerate observed buckets and require executable prices downstream. When the decision-hour bucket itself is absent but all prior closes exist, the live rule can still evaluate at the fixed clock time.

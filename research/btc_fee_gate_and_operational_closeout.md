@@ -2,6 +2,8 @@
 
 Registered 29 November 2026. Promotion is closed at the current 0.001 BTC size. Reopen consideration only when a verifiable account-specific route can deliver fees of about 17 bps per side or less at that intended size and liquidity, with spread, slippage and any funding assessed separately. Passing this fee gate permits further evaluation. December paper P&L cannot override the gate. The 17 bps fee ceiling is the matched-entry comparative budget. The historical absolute break-even remains about 21 bps per side at 3 bps other friction. Preserve the frozen 26 bps round-trip calculation under the report label High-volume-tier assumption. The separately scored public entry tier remains the base economic sensitivity.
 
+The controlling dated decision, fee formula and candidate replay requirements are recorded in the [December trial registration](btc_december_trial_readiness.md).
+
 A passive strategy needs an attainable maker fee within the budget before a promotion study. Preserve the passive capture for execution research. Any separate lower-fee instrument study needs instrument-specific data, funding at each settlement over the 72-hour hold, and the full cost comparison. Depth at size requires time-matched order-book sweeps. Volume thresholds cannot be treated as approval to increase position sizes.
 
 ## Checks on Droplet 2
