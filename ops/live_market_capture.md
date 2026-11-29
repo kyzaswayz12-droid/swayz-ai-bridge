@@ -16,4 +16,4 @@ python -m trading.live_market_capture paper-check \
   --coinbase "$COINBASE_BOOK" --kraken "$KRAKEN_BOOK" --decision-us "$DECISION_US"
 ```
 
-The service unit expects a checkout and virtual environment at `/opt/swayz/market-capture`. It writes under `/var/lib/swayz-market-capture` and rotates sessions hourly. Configure storage limits or retention on the deployment host before leaving capture running indefinitely. Recordings are intended for replay and research. The collector has no exchange credentials or order endpoints.
+The service unit expects a checkout and virtual environment at `/opt/swayz/market-capture`. It writes under `/var/lib/swayz-market-capture` and starts fresh sessions every five minutes. The service caps compressed book and trade archives at 512 MiB combined, including active recordings. At the cap it removes the oldest completed capture session. Export any recordings you want to retain before they age out. The collector holds an exclusive lock on its archive directory when the cap is enabled. Recordings are intended for replay and research. The collector has no exchange credentials or order endpoints.
