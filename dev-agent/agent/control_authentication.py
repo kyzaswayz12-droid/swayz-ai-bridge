@@ -12,7 +12,7 @@ import time
 
 from .slack_approval import validate_slack_approval
 
-_ACTIONS = {"status", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development"}
+_ACTIONS = {"status", "suggest", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development"}
 _JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _NONCE = re.compile(r"^[a-f0-9]{32,64}$")
 

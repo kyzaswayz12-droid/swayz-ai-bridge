@@ -77,5 +77,17 @@ class WorkerJournal:
             "SELECT state,exit_code,result_excerpt FROM worker_jobs WHERE job_id=?",
             (job_id,)).fetchone()
 
+    def recent_slack_outcomes(self):
+        counts = {"passed": 0, "failed": 0, "blocked": 0}
+        rows = self.db.execute(
+            """SELECT state, COUNT(*) FROM (
+                SELECT state FROM worker_jobs
+                WHERE job_id GLOB 'slack-*' AND state IN ('passed', 'failed', 'blocked')
+                ORDER BY updated_utc DESC, job_id DESC LIMIT 20
+            ) GROUP BY state"""
+        )
+        counts.update(rows)
+        return counts
+
     def close(self):
         self.db.close()

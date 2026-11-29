@@ -14,6 +14,39 @@ import os
 logger = logging.getLogger("swayz.bridge.control")
 
 
+def format_upgrade_suggestions(result):
+    fields = ("passed", "failed", "blocked")
+    counts = result.get("recent_outcomes")
+    enabled = result.get("development_enabled")
+    if (result.get("action") != "suggest" or type(enabled) is not bool
+            or not isinstance(counts, dict) or set(counts) != set(fields)
+            or any(type(value) is not int or value < 0 for value in counts.values())
+            or sum(counts.values()) > 20):
+        raise ValueError("Invalid worker upgrade signals")
+
+    total = sum(counts.values())
+    summary = ", ".join(f"{counts[field]} {field}" for field in fields)
+    suggestions = []
+    if counts["blocked"]:
+        suggestions.append("Report why each job was blocked. Add a regression test for the most common cause.")
+    if counts["failed"]:
+        suggestions.append("Include the first failing test and a redacted error summary in the original Slack thread.")
+    if not enabled:
+        suggestions.append("Enable the development route for one approved repository and verify a complete Slack job.")
+    elif not counts["passed"]:
+        suggestions.append("Run a known small offline change to establish a passing baseline before expanding the worker's scope.")
+    if not suggestions:
+        suggestions.append("Try one small feature in a dedicated, approved source-code profile and verify the returned diff.")
+    if len(suggestions) < 3:
+        suggestions.append("Attach a downloadable patch so larger changes are easier to review and apply.")
+    return "\n".join([
+        "Worker upgrade suggestions",
+        f"Recent recorded Slack executions ({total} of up to 20): {summary}.",
+        "",
+        *(f"{number}. {suggestion}" for number, suggestion in enumerate(suggestions, 1)),
+    ])
+
+
 def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None, validated_action=None):
     if remote_client is None:
         return handle_control_event(payload, settings, store, now)
@@ -68,6 +101,8 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
             if result.get("action") != "status" or type(result.get("stopped")) is not bool:
                 raise ValueError("Status unconfirmed")
             message = "Swayz control stop: ENGAGED (worker state unverified)" if result["stopped"] else "Swayz control stop: NOT ENGAGED (worker state unverified)"
+        elif operation == "suggest":
+            message = format_upgrade_suggestions(result)
         elif operation == "stage":
             if result.get("action") != "stage" or result.get("job_id") != job_id or result.get("state") != "held":
                 raise ValueError("Held staging unconfirmed")
@@ -86,5 +121,6 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
         status = getattr(getattr(exc, "response", None), "status_code", None)
         logger.exception("remote control failed operation=%s job_id=%s error=%s status=%s",
                          operation, job_id, type(exc).__name__, status)
-        message = "Swayz control unavailable; action NOT confirmed."
+        message = ("Worker upgrade suggestions are unavailable."
+                   if operation == "suggest" else "Swayz control unavailable; action NOT confirmed.")
     return Reply(action.channel, action.thread_ts, message)

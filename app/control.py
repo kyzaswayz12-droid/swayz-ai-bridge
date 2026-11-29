@@ -35,6 +35,8 @@ def handle_control_event(payload, settings, store, now):
     parts = text.strip().split()
     if len(parts) == 2 and parts[1].lower() == "status":
         message = "Swayz worker control is not connected. No live worker status is available."
+    elif len(parts) == 2 and parts[1].lower() == "suggest":
+        message = "Upgrade suggestions are unavailable while the worker is disconnected."
     elif len(parts) >= 3 and parts[1].lower() == "run":
         task = text.strip().split(None, 2)[2]
         if not 1 <= len(task) <= 400:

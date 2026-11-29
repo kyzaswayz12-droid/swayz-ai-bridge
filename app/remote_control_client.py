@@ -27,7 +27,7 @@ class RemoteControlClient:
         self.ca_file = str(path)
 
     def request(self, action, *, job_id=None, task=None, approval=None):
-        if action not in ("status", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development"):
+        if action not in ("status", "suggest", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development"):
             raise PermissionError("Unsupported control action")
         if action in ("job_status", "develop", "stage", "approve_label_validator", "approve_development"):
             if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
