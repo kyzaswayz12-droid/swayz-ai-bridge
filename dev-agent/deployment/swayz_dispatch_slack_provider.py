@@ -14,12 +14,14 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from agent.development_skills import route_development
+from agent.verified_development import development_statistics, find_verified_solution, solution_scope
 from agent.development_provider_context import (
     DevelopmentContextTooLarge, context_digest, encode_development_context, validate_development_paths,
 )
 from agent.protected_admission_writer import require_engaged_stop
 from agent.slack_provider_dispatch import dispatch_once, find_approval
-from agent.slack_provider_status import FAILURES, publish_failure
+from agent.slack_provider_status import FAILURES, publish_failure, read_review_patch
 from agent.one_shot_activation import run_one_supervised_handoff
 from agent.slack_offline_permit import assert_slack_armed, issue_offline_permit
 from agent.snapshot_reverification import verify_snapshot_before_execution
@@ -283,7 +285,7 @@ def execute_snapshot(approval, prepared, policy, *, context=None):
         )
 
 
-def main():
+def main(*, reuse_task=None, stats=False):
     if os.geteuid() != 0:
         raise PermissionError("Root-controlled dispatcher required")
     policy = read_policy()
@@ -291,6 +293,20 @@ def main():
         return
     if CLAIMS.resolve() != CLAIMS or not CLAIMS.is_dir() or CLAIMS.stat().st_uid != 0 or CLAIMS.stat().st_mode & 0o077:
         raise PermissionError("Private root-owned claim directory required")
+    if stats or reuse_task is not None:
+        if "development" not in policy:
+            raise PermissionError("Development policy required")
+        outcomes = (
+            protected_json(trusted_root_file(path))
+            for path in sorted(CLAIMS.glob("slack-*.result.json"))
+        )
+        scope = solution_scope(policy)
+        result = development_statistics(outcomes, scope) if stats else find_verified_solution(
+            outcomes, scope=scope, task=reuse_task, base_sha=policy["development"]["base_sha"],
+            read_patch=read_review_patch,
+        )
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return
     if policy["image_digest"] not in protected_json(CONFIG)["approved_image_digests"]:
         raise PermissionError("Executor image is not approved")
     key = trusted_root_file(policy["control_auth_key"]).read_bytes()
@@ -313,6 +329,10 @@ def main():
                 nonlocal context, baseline
                 if selected.task is not None:
                     context, baseline = development_inputs(selected, policy)
+                    route = route_development(selected.task, repository=Path(policy["development"]["repository"]))
+                    if route["state"] != "advice_needed" or route["request"]["task"] != selected.task:
+                        raise PermissionError("Provider advice must match the approved task")
+                    context["description"] = route["request"]["task"]
                 return run_provider(selected, policy, context=context)
 
             result_path = CLAIMS / (approval.slack_job + ".result.json")
@@ -321,6 +341,7 @@ def main():
                     approval, claims=CLAIMS, run_provider=provider,
                     prepare_reviewed=lambda a, digest: prepare_snapshot(a, digest, policy, context=context, baseline=baseline),
                     execute_reviewed=lambda a, prepared: execute_snapshot(a, prepared, policy, context=context),
+                    solution_scope=solution_scope(policy) if approval.task is not None else None,
                 )
             finally:
                 if result_path.is_file():
@@ -332,7 +353,12 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        parser = argparse.ArgumentParser(description=__doc__)
+        report = parser.add_mutually_exclusive_group()
+        report.add_argument("--reuse", metavar="TASK", help="Return a previously verified patch for this exact task")
+        report.add_argument("--stats", action="store_true", help="Summarize recorded development outcomes")
+        args = parser.parse_args()
+        main(reuse_task=args.reuse, stats=args.stats)
     except Exception as error:
         # Legacy subprocess output can include provider details. Log only the error class.
         print("SLACK_PROVIDER_DISPATCH_FAILED", type(error).__name__, file=sys.stderr)

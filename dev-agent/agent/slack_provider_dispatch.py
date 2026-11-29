@@ -80,7 +80,8 @@ def _publish_once(directory, name, data, *, mode=0o600, group=None):
         os.unlink(temporary)
 
 
-def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_reviewed=None):
+def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_reviewed=None,
+                  solution_scope=None):
     """Persist the claim before side effects and never rerun an uncertain attempt."""
     context = {
         "slack_job": approval.slack_job, "provider_job": approval.provider_job,
@@ -88,6 +89,8 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_r
     }
     if approval.task is not None:
         context["task_sha256"] = hashlib.sha256(approval.task.encode("utf-8")).hexdigest()
+    if solution_scope is not None:
+        context["solution_scope"] = solution_scope
     _publish_once(claims, approval.slack_job + ".claim.json", context)
     try:
         result = run_provider(approval)
@@ -103,7 +106,8 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_r
         _publish_once(claims, approval.slack_job + ".result.json",
                       {**context, "state": "provider_dispatch_failed", "error": type(exc).__name__})
         raise
-    outcome = {**context, "state": state, "proposal_sha256": digest}
+    outcome = {**context, "state": state, "proposal_sha256": digest,
+               "provider_calls": result["provider_calls"]}
     if state == "operator_review_required":
         try:
             prepared = prepare_reviewed(approval, digest)
@@ -121,6 +125,9 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_r
             if execution != {"state": "passed", "cleanup_verified": True}:
                 raise PermissionError("Offline dispatch did not pass with verified cleanup")
             outcome.update(execution)
+            patch_digest = prepared.get("patch_sha256")
+            if solution_scope is not None and isinstance(patch_digest, str) and re.fullmatch(r"[a-f0-9]{64}", patch_digest):
+                outcome["verified_patch_sha256"] = patch_digest
         except Exception as exc:
             _publish_once(claims, approval.slack_job + ".result.json",
                           {**outcome, "state": "offline_dispatch_failed", "error": type(exc).__name__})
