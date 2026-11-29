@@ -50,7 +50,7 @@ def trade_path(book):
     return book.with_name(book.name.replace(".book.", ".trades."))
 
 
-def market_inputs(directory, probes, minutes):
+def market_inputs(directory, probes, minutes, *, depth=1):
     books = defaultdict(dict)
     volume = {}
     by_venue = defaultdict(list)
@@ -74,7 +74,7 @@ def market_inputs(directory, probes, minutes):
                 continue
             try:
                 with gzip.open(path, "rt", encoding="utf-8", newline="") as source:
-                    sampled = sample_books(source, venue, wanted, depth=1, require_following_event=True,
+                    sampled = sample_books(source, venue, wanted, depth=depth, require_following_event=True,
                                            atomic_snapshots=sequence is not None,
                                            covered_until=end if continued else None)
             except FileNotFoundError:

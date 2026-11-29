@@ -1,0 +1,21 @@
+[Unit]
+Description=Swayz forward BTC/USD dip paper trial
+Wants=network-online.target
+After=network-online.target swayz-market-capture.service
+ConditionPathIsDirectory=/var/lib/swayz-market-capture
+
+[Service]
+Type=oneshot
+StateDirectory=swayz-forward-dip
+StateDirectoryMode=0700
+WorkingDirectory=/opt/swayz/forward-paper-dip
+ExecStart=/usr/bin/python3 -B -m trading.forward_paper_dip tick --captures /var/lib/swayz-market-capture --database /var/lib/swayz-forward-dip/trial.sqlite3
+TimeoutStartSec=50
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/var/lib/swayz-market-capture
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
