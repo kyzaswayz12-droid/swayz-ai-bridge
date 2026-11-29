@@ -84,7 +84,7 @@ def score_closed_trips(db, executions):
         break_even_fee = (adjusted_sell - adjusted_buy) / (adjusted_sell + adjusted_buy) * BPS
         trips.append({**row, "comparison_state": "scored",
                       "break_even_fee_bps_per_side": float(break_even_fee),
-                      "frozen_26bps_reference": scenario(entry_mid, exit_mid, quantity, Decimal(10)),
+                      "high_volume_tier_26bps_assumption": scenario(entry_mid, exit_mid, quantity, Decimal(10)),
                       "uk_public_taker_scenario": scenario(entry_mid, exit_mid, quantity, UK_ENTRY_TAKER_BPS[venue])})
     return trips
 
@@ -92,7 +92,7 @@ def score_closed_trips(db, executions):
 def summarize_trips(trips):
     scored = [trip for trip in trips if trip["comparison_state"] == "scored"]
     return {"closed": len(trips), "scored": len(scored),
-            "frozen_26bps_net_usd": sum(t["frozen_26bps_reference"]["net_usd"] for t in scored) if scored else None,
+            "high_volume_tier_26bps_net_usd": sum(t["high_volume_tier_26bps_assumption"]["net_usd"] for t in scored) if scored else None,
             "uk_public_taker_net_usd": sum(t["uk_public_taker_scenario"]["net_usd"] for t in scored) if scored else None,
             "ledger_net_usd": sum(t["ledger_net_usd"] for t in trips) if trips else None}
 
@@ -127,6 +127,11 @@ def audit(db):
     trips = score_closed_trips(db, executions)
     output["round_trips"] = trips
     output["fee_sensitivity"] = {"source_as_of": FEE_REFERENCE_DATE,
+                                 "high_volume_tier_assumption": {
+                                     "fee_bps_per_side": 10, "round_trip_bps": 26,
+                                     "label": "High-volume-tier assumption (26 bps round trip)"},
+                                 "promotion_fee_gate_bps_per_side": 17,
+                                 "promotion_gate_status": "closed_no_verified_fee_route_at_intended_size",
                                  "published_uk_entry_taker_bps": {v: int(f) for v, f in UK_ENTRY_TAKER_BPS.items()},
                                  "non_fee_bps_per_side": int(OTHER_COST_BPS)}
     for venue in manifest()["venues"]:

@@ -81,7 +81,7 @@ class ForwardPaperDipTests(unittest.TestCase):
                     self.assertTrue(trade["entry_lag_matches_manifest"])
                     self.assertEqual(trade["late_seconds"], 3 * HOUR)
                     self.assertLess(trade["uk_public_taker_scenario"]["net_usd"],
-                                    trade["frozen_26bps_reference"]["net_usd"])
+                                    trade["high_volume_tier_26bps_assumption"]["net_usd"])
                 for venue in VENUES:
                     self.assertEqual(report["venues"][venue]["on_time_cost_scenarios"]["closed"], 0)
                     self.assertEqual(report["venues"][venue]["late_cost_scenarios"]["scored"], 1)
