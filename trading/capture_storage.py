@@ -6,7 +6,7 @@ import io
 import re
 
 _ARCHIVE = re.compile(
-    r"(?P<session>(?:coinbase|kraken)-[0-9]+-[0-9a-f]{8})\.(?:book|trades)\.csv\.gz(?P<pending>\.part)?"
+    r"(?P<session>(?:coinbase|kraken)-[0-9]+-(?:[0-9a-f]{8}|[0-9a-f]{32}-[0-9]+))\.(?:book|trades)\.csv\.gz(?P<pending>\.part)?"
 )
 
 

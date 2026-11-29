@@ -3,7 +3,7 @@ import argparse
 import asyncio
 import csv
 from datetime import datetime, timezone
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from decimal import Decimal
 import gzip
 import json
@@ -97,7 +97,16 @@ class Feed:
             else:
                 return [], []
             changes = [(side, *level(price, amount)) for side, price, amount in raw]
-            return self.book_rows(kind == "snapshot", changes, timestamp, received), []
+            snapshot = kind == "snapshot"
+            rows = self.book_rows(snapshot, changes, timestamp, received)
+            if snapshot:
+                self.book = {"bid": {}, "ask": {}}
+            for side, price, amount in changes:
+                if amount:
+                    self.book[side][price] = amount
+                else:
+                    self.book[side].pop(price, None)
+            return rows, []
 
         data = message.get("data", [])
         if message.get("channel") == "trade" and kind == "update":
@@ -138,85 +147,121 @@ class Feed:
         return rows, []
 
 
+class CaptureSegment:
+    def __init__(self, directory, venue, start, connection_id, index, storage):
+        self.storage = storage
+        self.name = f"{venue}-{start}-{connection_id}-{index}"
+        self.paths = [directory / f"{self.name}.{suffix}.csv.gz" for suffix in ("book", "trades")]
+        self.partial = [path.with_suffix(".gz.part") for path in self.paths]
+        self.counts = [0, 0]
+        self.files = ExitStack()
+        try:
+            writers = []
+            for path, fields in zip(self.partial, (BOOK_FIELDS, TRADE_FIELDS)):
+                archive = storage.open(path) if storage is not None else gzip.open(
+                    path, "xt", encoding="utf-8", newline="",
+                )
+                writer = csv.writer(self.files.enter_context(archive))
+                writer.writerow(fields)
+                writers.append(writer)
+            self.writers = writers
+        except Exception:
+            self.close(usable=False)
+            raise
+
+    def write(self, book_rows, trade_rows):
+        for index, rows in enumerate((book_rows, trade_rows)):
+            self.writers[index].writerows(rows)
+            self.counts[index] += len(rows)
+
+    def close(self, *, usable=True):
+        try:
+            self.files.close()
+        except Exception:
+            usable = False
+            raise
+        finally:
+            finalized = []
+            for path, partial in zip(self.paths, self.partial):
+                if usable and self.counts[0]:
+                    # Even an empty trade stream records coverage during this connection.
+                    partial.rename(path)
+                    finalized.append(path)
+                elif self.storage is not None:
+                    self.storage.discard(partial)
+                else:
+                    partial.unlink(missing_ok=True)
+            if self.storage is not None and finalized:
+                self.storage.finalize(self.name, finalized)
+
+    def finish(self, venue, reason, usable=True):
+        self.close(usable=usable)
+        print(json.dumps({"venue": venue, "book_rows": self.counts[0], "trade_rows": self.counts[1],
+                          "reason": reason, "session": self.name}), flush=True)
+
+
 async def capture_session(venue, directory, rotate_seconds, connect, stop=None, storage=None):
     from websockets.exceptions import WebSocketException
 
     loop = asyncio.get_running_loop()
     feed = Feed(venue)
-    counts = [0, 0]
-    prefix = directory / f"{venue}-{time_ns() // 1000}-{uuid4().hex[:8]}"
-    paths = [prefix.with_suffix(suffix) for suffix in (".book.csv.gz", ".trades.csv.gz")]
-    pending = [path.with_suffix(".gz.part") for path in paths]
-    reason = "rotation"
-    deadline = loop.time() + rotate_seconds
-    last_book = loop.time()
-    previous_received = 0
+    connection_id = uuid4().hex
+    index = total_book_rows = previous_received = 0
+    segment = None
     socket_open = False
     usable = True
-
-    def open_archive(path):
-        if storage is not None:
-            return storage.open(path)
-        return gzip.open(path, "xt", encoding="utf-8", newline="")
+    reason = "shutdown"
     try:
         async with connect(URLS[venue], open_timeout=8, max_size=16 * 1024 * 1024) as socket:
             socket_open = True
             for subscription in subscriptions(venue):
                 await socket.send(json.dumps(subscription))
-            with open_archive(pending[0]) as books, open_archive(pending[1]) as trades:
-                book_writer, trade_writer = csv.writer(books), csv.writer(trades)
-                book_writer.writerow(BOOK_FIELDS)
-                trade_writer.writerow(TRADE_FIELDS)
-                while loop.time() < deadline and (stop is None or not stop.is_set()):
-                    timeout = min(deadline - loop.time(), last_book + IDLE_SECONDS - loop.time())
-                    if timeout <= 0:
-                        raise TimeoutError("Book feed went idle")
-                    try:
-                        raw = await asyncio.wait_for(socket.recv(), min(timeout, 1))
-                    except TimeoutError:
-                        if loop.time() >= min(deadline, last_book + IDLE_SECONDS):
-                            raise
-                        continue
-                    received = max(time_ns() // 1000, previous_received + 1)
-                    previous_received = received
-                    book_rows, trade_rows = feed.receive(json.loads(raw, parse_float=Decimal), received)
-                    if book_rows:
-                        last_book = loop.time()
-                        book_writer.writerows(book_rows)
-                        counts[0] += len(book_rows)
-                    if trade_rows:
-                        trade_writer.writerows(trade_rows)
-                        counts[1] += len(trade_rows)
-                if stop is not None and stop.is_set():
-                    reason = "shutdown"
+            last_book = loop.time()
+            rotate_at = last_book + rotate_seconds
+            while stop is None or not stop.is_set():
+                timeout = last_book + IDLE_SECONDS - loop.time()
+                if timeout <= 0:
+                    raise TimeoutError("Book feed went idle")
+                try:
+                    raw = await asyncio.wait_for(socket.recv(), min(timeout, 1))
+                except TimeoutError:
+                    if loop.time() >= last_book + IDLE_SECONDS:
+                        raise
+                    continue
+                received = max(time_ns() // 1000, previous_received + 1)
+                previous_received = received
+                book_rows, trade_rows = feed.receive(json.loads(raw, parse_float=Decimal), received)
+                if book_rows:
+                    last_book = loop.time()
+                    if segment is not None and last_book >= rotate_at:
+                        finished, segment = segment, None
+                        finished.finish(venue, "rotation")
+                        index += 1
+                        book_rows = feed.book_rows(True, [
+                            (side, price, amount) for side, levels in feed.book.items()
+                            for price, amount in levels.items()
+                        ], book_rows[0][2], received)
+                    if segment is None:
+                        segment = CaptureSegment(directory, venue, received, connection_id, index, storage)
+                        rotate_at = last_book + rotate_seconds
+                if segment is not None:
+                    segment.write(book_rows, trade_rows)
+                    total_book_rows += len(book_rows)
     except TimeoutError:
-        reason = "rotation" if loop.time() >= deadline - 0.02 else "book_feed_timeout"
+        reason = "book_feed_timeout"
     except (WebSocketException, ConnectionError, ValueError, ArithmeticError, KeyError, TypeError) as error:
         reason = type(error).__name__
     except OSError as error:
+        reason = type(error).__name__
         if socket_open:
             usable = False
-            reason = type(error).__name__
             raise
-        reason = type(error).__name__
-    except asyncio.CancelledError:
-        reason = "shutdown"
-        raise
     finally:
-        finalized = []
-        for path, partial, count in zip(paths, pending, counts):
-            if usable and count:
-                partial.rename(path)
-                finalized.append(path)
-            elif storage is not None:
-                storage.discard(partial)
-            else:
-                partial.unlink(missing_ok=True)
-        if storage is not None and finalized:
-            storage.finalize(prefix.name, finalized)
-        print(json.dumps({"venue": venue, "book_rows": counts[0], "trade_rows": counts[1], "reason": reason,
-                          "session": prefix.name}), flush=True)
-    return reason, counts[0]
+        if segment is not None:
+            segment.finish(venue, reason, usable=usable)
+        else:
+            print(json.dumps({"venue": venue, "book_rows": 0, "trade_rows": 0, "reason": reason}), flush=True)
+    return reason, total_book_rows
 
 
 async def collect(directory, seconds, rotate_seconds, storage=None):
@@ -228,9 +273,7 @@ async def collect(directory, seconds, rotate_seconds, storage=None):
         delay = 1
         while not stop.is_set():
             reason, rows = await capture_session(venue, directory, rotate_seconds, connect, stop, storage)
-            if reason == "rotation":
-                delay = 1
-            elif not stop.is_set():
+            if not stop.is_set():
                 try:
                     await asyncio.wait_for(stop.wait(), delay)
                 except TimeoutError:
