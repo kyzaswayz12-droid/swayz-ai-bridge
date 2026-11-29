@@ -97,14 +97,18 @@ def parse_cpi_release(html, release_date):
     )
 
 
-def fetch_cpi_release(release_date):
-    url = BLS_ARCHIVE + release_date.strftime("cpi_%m%d%Y.htm")
+def fetch_bls_html(url):
     request = Request(url, headers={"Accept": "text/html", "User-Agent": "SwayzMarketResearch/1"})
     with urlopen(request, timeout=15) as response:
         payload = response.read(MAX_RELEASE_BYTES + 1)
     if len(payload) > MAX_RELEASE_BYTES:
         raise ValueError("BLS archive exceeded the size limit")
-    return parse_cpi_release(payload.decode("utf-8"), release_date)
+    return payload.decode("utf-8")
+
+
+def fetch_cpi_release(release_date):
+    url = BLS_ARCHIVE + release_date.strftime("cpi_%m%d%Y.htm")
+    return parse_cpi_release(fetch_bls_html(url), release_date)
 
 
 def market_reaction(release, quotes):
@@ -137,7 +141,10 @@ def market_reaction(release, quotes):
 
 
 def coinbase_trade_reaction(release, product):
-    published = release.published_at_utc
+    return coinbase_trade_window(release.published_at_utc, product)
+
+
+def coinbase_trade_window(published, product):
     cutoffs = [published + timedelta(minutes=minutes) for minutes in WINDOWS_MINUTES]
     closes = coinbase_minute_closes(product, published - timedelta(minutes=1), cutoffs[-1])
     baseline = closes.get(published)
