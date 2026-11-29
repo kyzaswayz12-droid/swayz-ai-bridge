@@ -24,7 +24,9 @@ MINUTE = 60 * SECOND
 DELAY = 250_000
 SIZE = Decimal("0.001")
 LOOKBACK_MINUTES = 12
-_ARCHIVE = re.compile(r"(coinbase|kraken)-([0-9]+)-[0-9a-f]{8}\.book\.csv\.gz")
+_ARCHIVE = re.compile(
+    r"(coinbase|kraken)-([0-9]+)-([0-9a-f]{8}|[0-9a-f]{32})(?:-([0-9]+))?\.book\.csv\.gz"
+)
 
 
 def load_model(path):
@@ -44,6 +46,10 @@ def load_model(path):
     return network, sha256(data).hexdigest()
 
 
+def trade_path(book):
+    return book.with_name(book.name.replace(".book.", ".trades."))
+
+
 def market_inputs(directory, probes, minutes):
     books = defaultdict(dict)
     volume = {}
@@ -51,35 +57,44 @@ def market_inputs(directory, probes, minutes):
     for path in directory.glob("*.book.csv.gz"):
         match = _ARCHIVE.fullmatch(path.name)
         if match:
-            by_venue[match[1]].append((int(match[2]), path))
+            sequence = int(match[4]) if match[4] is not None else None
+            by_venue[match[1]].append((int(match[2]), path, match[3], sequence))
     probes = sorted(probes)
     for venue, files in by_venue.items():
         files.sort()
-        for index, (start, path) in enumerate(files):
-            # A collector session is at most one hour. Also stop at the next session.
-            following = files[index + 1:index + 2]
-            end = min(start + 3601 * SECOND, following[0][0]) if following else start + 3601 * SECOND
+        spans = []
+        for index, (start, path, connection, sequence) in enumerate(files):
+            next_file = files[index + 1] if index + 1 < len(files) else None
+            end = min(start + 3601 * SECOND, next_file[0]) if next_file else start + 3601 * SECOND
+            continued = (sequence is not None and next_file is not None and next_file[2] == connection
+                         and next_file[3] == sequence + 1 and trade_path(next_file[1]).is_file())
             wanted = probes[bisect_left(probes, start):bisect_left(probes, end)]
-            if not wanted:
+            # The tail of a prior connected segment might contribute trades even without a probe.
+            if not wanted and not (continued and probes[0] < end and start <= probes[-1]):
                 continue
             try:
                 with gzip.open(path, "rt", encoding="utf-8", newline="") as source:
-                    sampled = sample_books(source, venue, wanted, depth=1, require_following_event=True)
+                    sampled = sample_books(source, venue, wanted, depth=1, require_following_event=True,
+                                           atomic_snapshots=sequence is not None,
+                                           covered_until=end if continued else None)
             except FileNotFoundError:
-                continue  # The collector may evict a session while scoring.
-            books[venue].update({at: book for at, book in sampled.items() if book is not None})
-            minute_closes = {minute for minute in minutes
-                             if sampled.get(minute - MINUTE) and sampled.get(minute)}
-            if not minute_closes:
+                continue  # The collector may evict a segment while scoring.
+            available = {at: book for at, book in sampled.items() if book is not None}
+            books[venue].update(available)
+            if not available and not continued:
                 continue
-            trades = path.with_name(path.name.replace(".book.", ".trades."))
+            left = start if sequence is not None else min(available)
+            right = end - 1 if continued else max(available)
+            relevant = {minute for minute in minutes if left <= minute and minute - MINUTE < right}
+            if not relevant:
+                continue
             session_volume = defaultdict(Decimal)
             try:
-                with gzip.open(trades, "rt", encoding="utf-8", newline="") as source:
+                with gzip.open(trade_path(path), "rt", encoding="utf-8", newline="") as source:
                     for row in csv.DictReader(source):
                         at = int(row["local_timestamp"])
                         close = (at // MINUTE + 1) * MINUTE - 1
-                        if close in minute_closes:
+                        if left <= at <= right and close in relevant:
                             if row["exchange"] != venue:
                                 raise ValueError("Unexpected venue in trade capture")
                             amount = Decimal(row["amount"])
@@ -88,7 +103,18 @@ def market_inputs(directory, probes, minutes):
                             session_volume[close] += amount
             except FileNotFoundError:
                 continue
-            volume.update({(venue, minute): session_volume[minute] for minute in minute_closes})
+            if continued or sequence is not None:
+                if (spans and spans[-1][1] + 1 == left and spans[-1][2] == connection
+                        and spans[-1][3] + 1 == sequence):
+                    left, _, _, _, previous = spans.pop()
+                    for close, amount in previous.items():
+                        session_volume[close] += amount
+                spans.append((left, right, connection, sequence, session_volume))
+            else:
+                spans.append((left, right, None, None, session_volume))
+        for left, right, _, _, totals in spans:
+            volume.update({(venue, minute): totals[minute] for minute in minutes
+                           if left <= minute - MINUTE and minute <= right})
     return books, volume
 
 

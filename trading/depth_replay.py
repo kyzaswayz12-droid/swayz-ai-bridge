@@ -33,7 +33,8 @@ class Depth:
         return (self.asks[0][0] - self.bids[0][0]) / self.midpoint * 10_000
 
 
-def sample_books(stream, venue, probes, depth=10, window=None, require_following_event=False):
+def sample_books(stream, venue, probes, depth=10, window=None, require_following_event=False,
+                 atomic_snapshots=False, covered_until=None):
     rows = csv.DictReader(stream)
     levels = {"bid": {}, "ask": {}}
     last = None
@@ -44,7 +45,7 @@ def sample_books(stream, venue, probes, depth=10, window=None, require_following
     next_probe = next(probe, None)
 
     def observe():
-        if not started or snapshot or not all(levels.values()):
+        if not started or (snapshot and not atomic_snapshots) or not all(levels.values()):
             return None
         bids = tuple(sorted(levels["bid"].items(), reverse=True)[:depth])
         asks = tuple(sorted(levels["ask"].items())[:depth])
@@ -85,7 +86,8 @@ def sample_books(stream, venue, probes, depth=10, window=None, require_following
                 side.pop(price, None)
             last = received
     while next_probe is not None:
-        results[next_probe] = None if require_following_event else observe()
+        covered = covered_until is not None and next_probe < covered_until
+        results[next_probe] = observe() if covered or not require_following_event else None
         next_probe = next(probe, None)
     return results
 
