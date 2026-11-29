@@ -1,0 +1,18 @@
+[Unit]
+Description=Swayz offline paper scoring of finished BTC/USD captures
+After=swayz-market-capture.service
+ConditionPathIsDirectory=/var/lib/swayz-market-capture
+
+[Service]
+Type=oneshot
+StateDirectory=swayz-market-score
+StateDirectoryMode=0700
+WorkingDirectory=/opt/swayz/market-score
+ExecStart=/usr/bin/python3 -B -m trading.live_paper_score --captures /var/lib/swayz-market-capture --model /opt/swayz/market-score/ops/models/btc_fill_fraction.json --database /var/lib/swayz-market-score/scores.sqlite3
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/swayz-market-capture
+UMask=0077
