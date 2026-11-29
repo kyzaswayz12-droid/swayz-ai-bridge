@@ -9,6 +9,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from .btc_book_execution_study import grid, grid_summary
+from .btc_event_coverage import coverage_summary, refresh
 from .live_paper_score import _ARCHIVE, trade_path
 
 MIB = 1024**2
@@ -94,6 +95,26 @@ def preserve(pairs, destination, ledger, minimum_free_mib):
             "utc": datetime.now(timezone.utc).isoformat()}
 
 
+def write_json(path, value):
+    with TemporaryDirectory(dir=path.parent) as scratch:
+        staged = Path(scratch) / path.name
+        staged.write_text(json.dumps(value, allow_nan=False), encoding="utf-8")
+        os.replace(staged, path)
+
+
+def refresh_coverage(destination, now):
+    ledger = destination / "trial.sqlite3"
+    if not ledger.is_file() or not (destination / "copy-heartbeats").is_file():
+        return
+    report = destination / "event-coverage.json"
+    previous = json.loads(report.read_text())["events"] if report.exists() else {}
+    timestamps = [int(line) for line in (destination / "copy-heartbeats").read_text().splitlines() if line]
+    captures = destination / "captures"
+    with sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        events, trips = refresh(db, captures, captures, int(now.timestamp()), sorted(timestamps), previous)
+    write_json(report, {"summary": coverage_summary(events.values()), "round_trips": trips, "events": events})
+
+
 def nightly(destination, now):
     end = now.replace(hour=0, minute=0, second=0, microsecond=0)
     start = end - timedelta(days=1)
@@ -126,6 +147,16 @@ def main():
             parser.error("Destination must be outside the rolling archive")
         result["preservation"] = preserve(pairs, args.destination, args.ledger, args.minimum_free_mib)
         now = datetime.now(timezone.utc)
+        heartbeat_start = args.destination / "copy-watch-started"
+        if not heartbeat_start.exists():
+            heartbeat_start.write_text(str(int(now.timestamp())), encoding="utf-8")
+        fresh_venues = {venue for venue, at, _, _, _ in pairs
+                        if 0 <= int(now.timestamp()) - at / 1_000_000 <= 15 * 60}
+        if (result["preservation"]["copied_pairs"] and result["preservation"]["evicted_before_copy"] == 0
+                and fresh_venues == {"coinbase", "kraken"}):
+            with (args.destination / "copy-heartbeats").open("a", encoding="utf-8") as stream:
+                stream.write(f"{int(now.timestamp())}\n")
+        refresh_coverage(args.destination, now)
         if now.hour != 0 or now.minute >= 15:
             nightly(args.destination, now)
     print(json.dumps(result, indent=2))
