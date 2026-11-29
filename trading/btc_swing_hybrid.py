@@ -47,14 +47,18 @@ def neural_inputs(artifact, values):
     return inputs
 
 
-def forecast(artifact, values):
+def network_outputs(artifact, values):
     inputs = neural_inputs(artifact, values)
     for index, layer in enumerate(artifact["layers"]):
         inputs = [bias + sum(weight * value for weight, value in zip(weights, inputs, strict=True))
                   for weights, bias in zip(layer["weights"], layer["bias"], strict=True)]
         if index < len(artifact["layers"]) - 1:
             inputs = [tanh(value) for value in inputs]
-    return artifact["target_center"] + artifact["target_scale"] * inputs[0]
+    return inputs
+
+
+def forecast(artifact, values):
+    return artifact["target_center"] + artifact["target_scale"] * network_outputs(artifact, values)[0]
 
 
 def learn_tree(rows, columns):
@@ -79,10 +83,7 @@ def learn_tree(rows, columns):
             "leaves": [i for i, node in enumerate(nodes) if node["left"] == -1]}
 
 
-def fit_pair(rows, before):
-    from sklearn.neural_network import MLPRegressor
-    from sklearn.preprocessing import StandardScaler
-
+def fitting_stages(rows, before):
     usable = [row for row in rows if row[0] + LAG + HOLD < before and row[2] is not None]
     if not usable:
         raise ValueError("No completed training outcomes before the forecast period")
@@ -91,6 +92,14 @@ def fit_pair(rows, before):
     neural_rows = [row for row in usable if row[0] >= boundary]
     if len(tree_rows) < 144 or not neural_rows:
         raise ValueError("Not enough labeled examples for separated tree and neural fits")
+    return tree_rows, neural_rows
+
+
+def fit_pair(rows, before):
+    from sklearn.neural_network import MLPRegressor
+    from sklearn.preprocessing import StandardScaler
+
+    tree_rows, neural_rows = fitting_stages(rows, before)
     standardizer = StandardScaler().fit([values for _, values, _ in neural_rows])
     targets = [[target] for _, _, target in neural_rows]
     target_scale = StandardScaler().fit(targets)
