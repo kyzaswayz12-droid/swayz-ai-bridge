@@ -18,7 +18,7 @@ from .depth_replay import VENUES, eligibility, sample_books, sweep
 
 URLS = {"coinbase": "wss://ws-feed.exchange.coinbase.com", "kraken": "wss://ws.kraken.com/v2"}
 BOOK_FIELDS = ("exchange", "symbol", "timestamp", "local_timestamp", "is_snapshot", "side", "price", "amount")
-TRADE_FIELDS = ("exchange", "symbol", "timestamp", "local_timestamp", "trade_id", "price", "amount")
+TRADE_FIELDS = ("exchange", "symbol", "timestamp", "local_timestamp", "trade_id", "price", "amount", "aggressor_side")
 DEPTH = 10
 IDLE_SECONDS = 15
 
@@ -76,7 +76,13 @@ class Feed:
         price, amount = level(trade["price"], trade[amount_key])
         if not amount:
             raise ValueError("Trade has zero size")
-        return self.venue, self.symbol, timestamp, received, trade["trade_id"], price, amount
+        side = trade.get("side", "")
+        if side not in ("buy", "sell", ""):
+            raise ValueError("Unexpected trade side")
+        if self.venue == "coinbase" and side:
+            # Coinbase matches identify the maker; Kraken v2 reports the taker.
+            side = "sell" if side == "buy" else "buy"
+        return self.venue, self.symbol, timestamp, received, trade["trade_id"], price, amount, side
 
     def receive(self, message, received):
         kind = message.get("type")

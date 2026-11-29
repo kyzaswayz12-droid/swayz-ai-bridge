@@ -122,7 +122,8 @@ def handle(db, r, now, boundary, needs):
         at = clock(r, "closed_at")
         received = clock(r, "known_at")
         if (
-            topic not in ("QQQ.hourly", "ETH-USD.hourly", "btc.hourly")
+            topic
+            not in ("QQQ.hourly", "ETH-USD.hourly", "btc.hourly", "equity_index.hourly")
             or at % 3600
             or not boundary <= at - 3600 < at <= received <= now
         ):
@@ -351,8 +352,8 @@ def enroll(db, now, boundary, needs):
             db.execute("DELETE FROM windows WHERE event=?", (base,))
 
 
-def ingest(db, inbox, now, boundary):
-    needs = requirements()
+def ingest(db, inbox, now, boundary, *, deferred=()):
+    needs = {k: v for k, v in requirements().items() if k not in deferred}
     work = []
     seen = {r[0] for r in db.execute("SELECT name FROM messages")}
     for path in inbox.glob("*.json"):

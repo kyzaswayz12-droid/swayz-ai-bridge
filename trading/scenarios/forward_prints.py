@@ -27,7 +27,31 @@ class MinutePrints:
     notional: float = 0.0
     square_size: float = 0.0
 
-    def add(self, trade_id, price, size):
+    signed: bool = True
+    buy: float = 0
+    sell: float = 0
+    buy_high: float | None = None
+    sell_low: float | None = None
+    buy_high_qty: float = 0
+    sell_low_qty: float = 0
+    largest_buy: float = 0
+
+    def add(self, trade_id, price, size, side):
+        if side == "buy":
+            self.buy += size
+            self.largest_buy = max(self.largest_buy, size)
+            if self.buy_high is None or price > self.buy_high:
+                self.buy_high, self.buy_high_qty = price, size
+            elif price == self.buy_high:
+                self.buy_high_qty += size
+        elif side == "sell":
+            self.sell += size
+            if self.sell_low is None or price < self.sell_low:
+                self.sell_low, self.sell_low_qty = price, size
+            elif price == self.sell_low:
+                self.sell_low_qty += size
+        else:
+            self.signed = False
         self.ids.add(trade_id)
         self.bands[math.floor(math.log(price) / BAND)] += size
         self.volume += size
@@ -86,12 +110,27 @@ def collect_prints(db, captures):
                         ):
                             invalid.add(at)
                             continue
-                        bucket.add(trade_id, price, size)
+                        bucket.add(trade_id, price, size, row.get("aggressor_side"))
             except FileNotFoundError:
                 continue
         for at, volume in needed.items():
             bucket = buckets[at]
             if at not in invalid and math.isclose(bucket.volume, volume, rel_tol=1e-10):
+                if bucket.signed and bucket.ids:
+                    db.execute(
+                        "INSERT OR IGNORE INTO signed_flow VALUES (?,?,?,?,?,?,?,?,?)",
+                        (
+                            venue,
+                            at,
+                            bucket.buy,
+                            bucket.sell,
+                            bucket.buy_high,
+                            bucket.sell_low,
+                            bucket.largest_buy,
+                            bucket.buy_high_qty,
+                            bucket.sell_low_qty,
+                        ),
+                    )
                 db.execute(
                     "INSERT INTO print_minutes VALUES (?,?,?,?,?,?)",
                     (

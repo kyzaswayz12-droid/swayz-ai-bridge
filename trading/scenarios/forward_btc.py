@@ -378,7 +378,22 @@ def settle(db, now):
                 r,
                 now,
                 "complete",
-                detail,
+                dict(
+                    detail,
+                    gross_policy=payoff(
+                        plan["policy"],
+                        r,
+                        marks,
+                        dict(plan, fees=dict.fromkeys(VENUES, 0)),
+                        exit_at=exit_at,
+                    ),
+                    gross_control=payoff(
+                        plan["comparator"],
+                        r,
+                        marks,
+                        dict(plan, fees=dict.fromkeys(VENUES, 0)),
+                    ),
+                ),
                 policy,
                 control,
             )

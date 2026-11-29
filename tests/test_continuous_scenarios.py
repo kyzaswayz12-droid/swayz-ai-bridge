@@ -39,6 +39,7 @@ class ForwardLoopTest(unittest.TestCase):
             DEFAULT_FEES,
             clock=lambda: now,
             detail=True,
+            staged=False,
         )
 
     def pair(
@@ -524,15 +525,15 @@ class ForwardLoopTest(unittest.TestCase):
         with patch.multiple(ledger, MIN_FIT=5, MIN_NEW=3, MIN_DAYS=3), patch.object(
             ledger, "fit", return_value={}
         ):
-            key = ledger.train(self.db, first_fit)[0]["candidate"]
+            key = ledger.train(self.db, first_fit, legacy=True)[0]["candidate"]
             self.db.execute("UPDATE models SET status='rejected' WHERE id=?", (key,))
             for day in (3, 4):
                 ledger.resolve(
                     self.db, rows[day], first_fit + 1, "complete", {}, float(day), 0.0
                 )
-            self.assertEqual(ledger.train(self.db, first_fit + 2), [])
+            self.assertEqual(ledger.train(self.db, first_fit + 2, legacy=True), [])
             ledger.resolve(self.db, rows[5], first_fit + 3, "complete", {}, 5.0, 0.0)
-            refit = ledger.train(self.db, first_fit + 4)[0]
+            refit = ledger.train(self.db, first_fit + 4, legacy=True)[0]
             self.assertEqual(refit["fit_windows"], 9)
             self.assertNotEqual(refit["candidate"], key)
 

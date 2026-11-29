@@ -1,0 +1,15 @@
+[Unit]
+Description=Check Swayz learner tick freshness and research store capacity
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/swayz/continuous-learning
+ExecStart=/usr/bin/python3 -B -m trading.scenarios.learner_watchdog
+StateDirectory=swayz-learning-watchdog
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077

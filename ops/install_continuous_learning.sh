@@ -19,6 +19,7 @@ fi
 if [[ ! -e "$release/.ready" ]]; then
     mkdir -p "$release"
     cp -R "$src/trading" "$release/"
+    install -m 0644 "$src/ops/learner_reboot_check.py" "$release/learner_reboot_check.py"
     python3 -m venv "$release/.venv"
     "$release/.venv/bin/python" -m pip install -r "$src/requirements-scenario-research.txt"
     (cd "$release" && .venv/bin/python -B -m trading.scenarios.continuous --help >/dev/null)
@@ -27,13 +28,14 @@ fi
 install -d -m 0700 /var/lib/swayz-scenario-inbox /var/lib/swayz-continuous-learning
 ln -sfnT "$release" "$app.next"
 mv -Tf "$app.next" "$app"
-for u in swayz-continuous-learning@.service swayz-continuous-learning-{tick,train}.timer; do
+for u in swayz-learning-watchdog.{service,timer} swayz-continuous-learning@.service swayz-continuous-learning-{tick,train}.timer; do
     install -m 0644 "$src/ops/$u" "/etc/systemd/system/$u"
 done
-systemd-analyze verify swayz-continuous-learning@{tick,train}.service swayz-continuous-learning-{tick,train}.timer
+systemd-analyze verify swayz-learning-watchdog.{service,timer} swayz-continuous-learning@{tick,train}.service swayz-continuous-learning-{tick,train}.timer
 systemctl daemon-reload
+bash "$src/ops/update_capture_trade_side.sh"
 systemctl start swayz-continuous-learning@tick.service
-systemctl enable --now swayz-continuous-learning-{tick,train}.timer
-systemctl is-active swayz-continuous-learning-{tick,train}.timer
+systemctl enable --now swayz-learning-watchdog.timer swayz-continuous-learning-{tick,train}.timer
+systemctl is-active swayz-learning-watchdog.timer swayz-continuous-learning-{tick,train}.timer
 systemctl list-timers --all 'swayz-continuous-learning-*' --no-pager
 journalctl -u swayz-continuous-learning@tick.service -n 5 -o cat --no-pager

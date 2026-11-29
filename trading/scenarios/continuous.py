@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import forward_btc as btc
+from . import forward_stage, monthly_screen, adoption
 from .forward_feeds import ingest, requirements, setup
 from .forward_hourly import candle, hourly_decisions
 from .forward_ledger import database, number, resolve, start, train
@@ -69,6 +70,25 @@ def status(db, now, detail=False):
             (now - 600, now),
         ):
             topics.update((venue + ".trades", "btc.trades", "btc.intraday"))
+        from datetime import datetime
+        from .session_calendar import NY, CLOSED
+
+        if datetime.fromtimestamp(now, NY).year in CLOSED:
+            topics.add("sessions.calendar")
+        if fresh:
+            topics.update(("btc.depth", "venue.latency"))
+        signed = {
+            v
+            for v, in db.execute(
+                "SELECT DISTINCT venue FROM signed_flow WHERE at BETWEEN ? AND ?",
+                (now - 600, now),
+            )
+        }
+        if signed:
+            topics.update(("btc.aggressor_trades", "queue.bounds", "inventory.limits"))
+            topics.update(v + ".aggressor_trades" for v in signed)
+        if "equity_index.hourly" in topics:
+            topics.add("equity_index.intraday")
         by_id = dict(db.execute("SELECT sid,count(*) FROM decisions GROUP BY sid"))
         answer["scenarios"] = {
             sid: {
@@ -77,6 +97,34 @@ def status(db, now, detail=False):
             }
             for sid, req in requirements().items()
         }
+        answer["observed_scenario_ids"] = sorted(s for s, n in by_id.items() if s and n)
+        answer["observed_scenario_count"] = len(answer["observed_scenario_ids"])
+        answer["deferred_connector_ids"] = sorted(forward_stage.DEFERRED)
+        answer["last_successful_tick"] = dict(
+            db.execute("SELECT key,value FROM settings")
+        ).get("last_successful_tick")
+        answer["non_paper_cost_gate"] = {
+            "state": "closed_no_verified_route",
+            "max_fee_bps_per_side": monthly_screen.POLICY["cost_route"][
+                "max_verified_fee_bps_per_side"
+            ],
+            "requires_positive_net_after_all_costs": True,
+        }
+        answer["monthly_screens"] = [
+            dict(r)
+            for r in db.execute(
+                """
+            SELECT month, json_extract(scope,'$[0]') AS sid, json_array_length(report,'$.signal_ids') AS matched,
+            json_extract(report,'$.passed') AS passed FROM monthly_screen ORDER BY month DESC,scope"""
+            )
+        ]
+        answer["last_adoption_batch"] = [
+            dict(r)
+            for r in db.execute(
+                "SELECT * FROM adoption_months ORDER BY cutoff DESC LIMIT 1"
+            )
+        ]
+        answer["opening_stage"] = sorted(forward_stage.STAGE)
         answer["recent_skips"] = [
             dict(r)
             for r in db.execute(
@@ -111,7 +159,18 @@ def status(db, now, detail=False):
     return answer
 
 
-def run(db, command, captures, inbox, sizes, fees, clock=time.time, detail=False):
+def run(
+    db,
+    command,
+    captures,
+    inbox,
+    sizes,
+    fees,
+    clock=time.time,
+    detail=False,
+    *,
+    staged=True,
+):
     if (
         not sizes
         or len(sizes) != len(set(sizes))
@@ -152,7 +211,15 @@ def run(db, command, captures, inbox, sizes, fees, clock=time.time, detail=False
             for (closed,) in hours:
                 candle(db, captures, now, boundary, closed=closed)
             now = int(clock())
-            ingest(db, inbox, now, boundary)
+            if staged:
+                monthly_screen.prepare_regime(db, now)
+            ingest(
+                db,
+                inbox,
+                now,
+                boundary,
+                deferred=forward_stage.DEFERRED if staged else (),
+            )
             now = int(clock())
             state = btc.observations(db, now, sizes, fees)
             observe_prints(db, now, sizes, fees)
@@ -168,7 +235,11 @@ def run(db, command, captures, inbox, sizes, fees, clock=time.time, detail=False
             if "coinbase" in fresh_venues:
                 btc.cross_observations(db, now, sizes, fees)
                 hourly_decisions(db, now, sizes, fees)
+            if staged:
+                forward_stage.observe(db, now, sizes, fees)
+            forward_stage.settle(db, now)
             btc.settle(db, now)
+            db.execute("DELETE FROM signed_flow WHERE at<?", (now - 2 * 86400,))
             for r in db.execute(
                 """SELECT d.* FROM decisions d LEFT JOIN outcomes o USING(seq)
                    WHERE o.seq IS NULL AND json_extract(plan,'$.source')='connector' AND due<=?""",
@@ -194,10 +265,18 @@ def run(db, command, captures, inbox, sizes, fees, clock=time.time, detail=False
                 (now - 2 * 86400,),
             )
         elif command == "train" and now > boundary:
-            state = train(db, now)
+            if staged:
+                state = adoption.scheduled(db, now)
+            else:
+                state = train(db, now, legacy=True)
         else:
             state = (
                 "armed_waiting_for_prospective_data" if now <= boundary else "status"
+            )
+        if command == "tick":
+            db.execute(
+                "INSERT OR REPLACE INTO settings VALUES ('last_successful_tick',?)",
+                (int(clock()),),
             )
         result = dict(state=state, eligible_from=boundary, **status(db, now, detail))
         if (
