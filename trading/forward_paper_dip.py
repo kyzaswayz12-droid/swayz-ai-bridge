@@ -167,7 +167,9 @@ def resolve(db, directory, now, sample=market_inputs):
         elif side == "buy":
             state, due, cost, pnl = "cancelled", at, None, None
         else:
-            state, due, cost, pnl = "open", max(at + HOUR, (now // HOUR + 1) * HOUR), row["buy_cost"], None
+            current_hour = now // HOUR * HOUR
+            retry = current_hour if now - current_hour < BOOK_DEADLINE else current_hour + HOUR
+            state, due, cost, pnl = "open", max(at + HOUR, retry), row["buy_cost"], None
         db.execute("UPDATE positions SET state=?,due=?,buy_cost=?,pnl=? WHERE venue=? AND decision=?",
                    (state, due, cost, pnl, venue, decision))
 
@@ -188,13 +190,17 @@ def tick(db, directory, now=None, signal=hourly_signal, sample=market_inputs):
             else:
                 try:
                     qualifies, detail = signal(hour)
-                except (OSError, URLError, ValueError) as error:
+                except (OSError, URLError) as error:
                     return {"state": "awaiting_valid_hourly_candles", "reason": type(error).__name__}
-                observed_at = int(time()) if now is None else run_at
-                if observed_at > hour + SIGNAL_WINDOW:
-                    state = "missed_observation"
+                except ValueError:
+                    state, detail = "data_gap", {"reason": "invalid_or_incomplete_closed_candles"}
                 else:
-                    state = "signal" if qualifies else "sit_out"
+                    observed_at = int(time()) if now is None else run_at
+                    if observed_at > hour + SIGNAL_WINDOW:
+                        state = "missed_observation"
+                    else:
+                        state = "signal" if qualifies else "sit_out"
+                    run_at = observed_at
                 if state == "signal":
                     detail["venues"] = {}
                     for venue in VENUES:
@@ -212,7 +218,6 @@ def tick(db, directory, now=None, signal=hourly_signal, sample=market_inputs):
                             entry = hour + LAG
                             db.execute("INSERT INTO positions VALUES (?,?,?,?,?,'pending',NULL,NULL)",
                                        (venue, hour, entry, entry + HOLD, entry))
-                run_at = observed_at
             db.execute("INSERT INTO decisions VALUES (?,?,?,?)", (hour, run_at, state, canonical(detail)))
     return report(db, run_at)
 

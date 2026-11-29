@@ -47,37 +47,61 @@ def receipts(directory, start, end):
     return found
 
 
-def context(directory, at):
+def context(directory, at, trades):
     probes = list(range(at - WINDOW * SECOND, at + WINDOW * SECOND + 1, 60 * SECOND))
-    books, _ = market_inputs(directory, probes, ())
+    books, _ = market_inputs(directory, probes, (), depth=10)
     spreads = []
     changes = []
+    quality = {}
     for venue in VENUES:
         previous = None
+        prior_book = None
+        same_since = None
+        flags = Counter()
+        prints = sorted(trades[venue, "trades"])
         for t in probes:
             book = books[venue].get(t)
             if book is None or not 0 <= t - book.received_us <= 2 * SECOND:
-                previous = None
+                previous = prior_book = same_since = None
                 continue
             bid, ask = book.bids[0][0], book.asks[0][0]
+            if bid >= ask:
+                flags["locked_or_crossed_minute_books"] += 1
+                previous = prior_book = same_since = None
+                continue
+            levels = book.bids, book.asks
+            if levels != prior_book:
+                same_since = t
+            elif t - same_since >= 120 * SECOND:
+                flags["repeated_depth_minute_books"] += 1
+                if bisect_right(prints, t) > bisect_right(prints, same_since):
+                    flags["repeated_depth_with_new_trades"] += 1
+            prior_book = levels
             mid = (bid + ask) / 2
             spreads.append(float((ask - bid) / mid * 10_000))
             if previous is not None:
                 changes.append(float((mid / previous - 1) * 10_000))
             previous = mid
-    return {"spread_bps": median(spreads) if spreads else None,
+        quality[venue] = dict(flags)
+    return {"book_quality": quality, "spread_bps": median(spreads) if spreads else None,
             "volatility_bps": sqrt(sum(m ** 2 for m in changes)) if changes else None,
             "spread_quotes": len(spreads), "volatility_moves": len(changes)}
 
 
-def coverage(directory, seconds, *, trailing=False):
+def coverage(directory, seconds, *, trailing=False, include_context=False):
     event = seconds * SECOND
     start = event - WINDOW * SECOND
     end = event if trailing else event + WINDOW * SECOND
     raw = receipts(directory, start, end)
     feeds = {f"{venue}_{feed}": feed_check(times, start, event, end, feed)
              for (venue, feed), times in raw.items()}
-    return {"feeds": feeds, "complete": all(f["complete"] for f in feeds.values())}
+    state = {"feeds": feeds, "complete": all(f["complete"] for f in feeds.values())}
+    if include_context:
+        try:
+            state.update(context(directory, event, raw))
+        except (OSError, EOFError, ValueError, KeyError):
+            state.update(spread_bps=None, volatility_bps=None, book_quality=None)
+    return state
 
 
 def refresh(db, captures, archive, now, copy_times, previous):
@@ -112,16 +136,11 @@ def refresh(db, captures, archive, now, copy_times, previous):
             if key in result or at + 22 * 60 > now:
                 continue
             if at not in observations:
-                state = coverage(archive, at)
-                try:
-                    proxy = context(archive, at * SECOND)
-                except (OSError, EOFError, ValueError, KeyError):
-                    proxy = {"spread_bps": None, "volatility_bps": None}
-                observations[at] = state, proxy
-            state, proxy = observations[at]
+                observations[at] = coverage(archive, at, include_context=True)
+            state = observations[at]
             evidence = actual.get((venue, decision, side, at))
             costs = measure(side, evidence, venue) if evidence and evidence["state"] == "filled" else {}
-            result[key] = {**state, **proxy, **costs, "event": side, "at": at,
+            result[key] = {**state, **costs, "event": side, "at": at,
                            "venue": venue, "primary": (side, at) in primary,
                            "paper_state": evidence["state"] if evidence else "no_attempt",
                            "complete": state["complete"] and evidence is not None

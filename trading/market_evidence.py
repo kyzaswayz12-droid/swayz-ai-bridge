@@ -1,6 +1,7 @@
 """Measure the raw archive and preserve finalized trial evidence independently."""
 import argparse
 from datetime import datetime, timedelta, timezone
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -115,6 +116,27 @@ def refresh_coverage(destination, now):
     write_json(report, {"summary": coverage_summary(events.values()), "round_trips": trips, "events": events})
 
 
+def checksum_previous_day(destination, now):
+    day = now.date() - timedelta(days=1)
+    target = destination / f"capture-{day}.sha256"
+    if target.exists():
+        return
+    captures = destination / "captures"
+    files = sorted(path for _, at, _, book, trades in inventory(captures)
+                   if datetime.fromtimestamp(at / 1_000_000, timezone.utc).date() == day
+                   for path in (book, trades))
+    if not files:
+        return
+    with TemporaryDirectory(dir=destination) as scratch:
+        staged = Path(scratch) / target.name
+        with staged.open("w", encoding="utf-8") as output:
+            for path in files:
+                with path.open("rb") as source:
+                    digest = file_digest(source, "sha256").hexdigest()
+                output.write(f"{digest}  captures/{path.name}\n")
+        os.replace(staged, target)
+
+
 def nightly(destination, now):
     end = now.replace(hour=0, minute=0, second=0, microsecond=0)
     start = end - timedelta(days=1)
@@ -159,6 +181,7 @@ def main():
         refresh_coverage(args.destination, now)
         if now.hour != 0 or now.minute >= 15:
             nightly(args.destination, now)
+            checksum_previous_day(args.destination, now)
     print(json.dumps(result, indent=2))
 
 
