@@ -118,7 +118,8 @@ def matched(rows, seed, *, candidate=False):
         if candidate:
             arm_idx = int(json.loads(r["prediction"])["candidate"][0] <= 0)
         groups[key].append((r["seq"], week(r["issued"]), legs[arm_idx], arm))
-    days = defaultdict(lambda: [0.0, 0])
+    contributions = []
+    days = set()
     actual = 0.0
     draws = POLICY["gross"]["random_schedules"]
     null = np.zeros(draws)
@@ -134,11 +135,16 @@ def matched(rows, seed, *, candidate=False):
         scores = np.array([r[2] for r in ctrl])
         # Each draw is without replacement within its stratum. All available windows
         # were de-overlapped before looking at returns or drawing any placebo.
-        expected = float(scores.mean())
+        weekly = defaultdict(lambda: [0.0, 0, 0.0, 0])
         for _, w, value, _ in sig:
-            days[w][0] += value - expected
-            days[w][1] += 1
+            weekly[w][0] += value
+            weekly[w][1] += 1
             actual += value
+        for _, w, value, _ in ctrl:
+            weekly[w][2] += value
+            weekly[w][3] += 1
+        contributions.append(weekly)
+        days.update(weekly)
         null += np.array(
             [
                 scores[rng.choice(len(ctrl), size=len(sig), replace=False)].sum()
@@ -155,13 +161,35 @@ def matched(rows, seed, *, candidate=False):
             "signal_ids": membership,
             "used_ids": burn,
         }
-    sums, counts = zip(*days.values())
-    ci = interval(sums, counts, rng)
+    # Resample both arms together, preserving their within-week dependence.
+    # A bootstrap sample with no controls for a represented signal stratum
+    # cannot support superiority; retain it as an unbounded lower replicate.
+    weeks = sorted(days)
+    draws_n = POLICY["gross"]["bootstrap_week_draws"]
+    weights = rng.multinomial(len(weeks), [1 / len(weeks)] * len(weeks), size=draws_n)
+    excess = np.zeros(draws_n)
+    count = np.zeros(draws_n)
+    valid = np.ones(draws_n, dtype=bool)
+    total = 0.0
+    for item in contributions:
+        array = np.array([item.get(w, (0.0, 0.0, 0.0, 0.0)) for w in weeks])
+        a, n, b, m = (weights @ array).T
+        valid &= (n == 0) | (m > 0)
+        excess += a - n * np.divide(b, m, out=np.zeros_like(b), where=m > 0)
+        count += n
+        x, n0, y, m0 = array.sum(axis=0)
+        total += x - n0 * y / m0
+    valid &= count > 0
+    sampled = np.full(draws_n, -np.inf)
+    sampled[valid] = excess[valid] / count[valid]
+    alpha = (1 - POLICY["gross"]["central_interval"]) / 2
+    endpoints = np.quantile(sampled, [alpha, 1 - alpha], method="inverted_cdf")
+    ci = [float(x) if np.isfinite(x) else None for x in endpoints]
     return {
-        "passed": ci[0] > 0,
+        "passed": ci[0] is not None and ci[0] > 0,
         "weeks": len(days),
         "gross_90_bps": ci,
-        "gross_excess_bps": sum(sums) / sum(counts),
+        "gross_excess_bps": total / len(membership),
         "p": float((1 + np.sum(null >= actual)) / (draws + 1)),
         "signal_ids": membership,
         "used_ids": burn,

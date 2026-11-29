@@ -192,6 +192,10 @@ def close_month(db, cutoff, now):
                 ((i,) for i in sorted(ids)),
             )
             record_examples(db, r["model"], "review", [{"seq": i} for i in r["ids"]])
+            # Keep benchmark diagnostics available for every outcome; the
+            # top-level pass flag describes the complete monthly adoption decision.
+            r.update(r["benchmarks"])
+            r["passed"] = passed
             if passed:
                 db.execute(
                     "UPDATE models SET status='retired' WHERE scope=? AND status='incumbent'",
