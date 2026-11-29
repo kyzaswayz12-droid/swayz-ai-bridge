@@ -109,9 +109,9 @@ class AdmissionNetwork:
         rng = Random(43)
         for _ in range(epochs):
             rng.shuffle(examples)
-            for features, accepted in examples:
+            for features, target in examples:
                 inputs, hidden, probability = self.forward(features)
-                error = probability - int(accepted)
+                error = probability - float(target)
                 for row, value, weight in zip(self.hidden_weights, hidden[1:], self.output_weights[1:]):
                     if value > 0:
                         for index, feature in enumerate(inputs):
