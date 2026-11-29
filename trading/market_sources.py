@@ -1,19 +1,25 @@
 """Fetch public market quotes and economic observations for offline research."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 import json
 import re
 import sys
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from .market_replay import finite_decimal
+from .market_replay import finite_decimal, timestamp
 
 
 KRAKEN_SPREAD = "https://api.kraken.com/0/public/Spread"
+COINBASE_PRODUCTS = "https://api.exchange.coinbase.com/products/"
 BLS_SERIES = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
 MAX_RESPONSE_BYTES = 2_000_000
+MAX_QUOTE_AGE = timedelta(seconds=15)
+MAX_QUOTE_SKEW = timedelta(seconds=5)
+MAX_FUTURE_OFFSET = timedelta(seconds=1)
 
 
 def fetch_json(url):
@@ -75,6 +81,66 @@ def bls_observations(series_id):
             "point_in_time_replay_eligible": False, "observations": series[0]["data"]}
 
 
+def coinbase_book(product):
+    if not re.fullmatch(r"[A-Z0-9]{2,12}-[A-Z0-9]{2,12}", product):
+        raise ValueError("Expected a Coinbase product ID, such as BTC-USD")
+    payload = fetch_json(COINBASE_PRODUCTS + product + "/book?level=1")
+    if payload.get("auction_mode", False) is not False:
+        raise ValueError("Coinbase book is in auction mode")
+    prices = []
+    for side in ("bids", "asks"):
+        levels = payload.get(side)
+        if (not isinstance(levels, list) or len(levels) != 1 or not isinstance(levels[0], list)
+                or len(levels[0]) != 3 or not isinstance(levels[0][0], str)):
+            raise ValueError(f"Coinbase returned no usable best {side[:-1]}")
+        prices.append(finite_decimal(levels[0][0]))
+    bid, ask = prices
+    if bid <= 0 or ask < bid or not isinstance(payload.get("time"), str):
+        raise ValueError("Invalid Coinbase quote or timestamp")
+    return {
+        "source": "Coinbase Exchange", "product": product, "bid": str(bid), "ask": str(ask),
+        "timestamp": timestamp(payload["time"]).isoformat(),
+        "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def compare_btc_usd():
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        kraken_request = pool.submit(kraken_spreads, "XBTUSD")
+        coinbase_request = pool.submit(coinbase_book, "BTC-USD")
+        kraken = kraken_request.result()
+        coinbase = coinbase_request.result()
+    now = datetime.now(timezone.utc)
+    quotes = [
+        {"source": kraken["source"], "product": kraken["venue_pair"],
+         "retrieved_at_utc": kraken["retrieved_at_utc"], **kraken["quotes"][-1]},
+        coinbase,
+    ]
+    times = [timestamp(quote["timestamp"]) for quote in quotes]
+    issues = []
+    for quote, at in zip(quotes, times):
+        age = now - at
+        quote["age_seconds"] = age.total_seconds()
+        if age > MAX_QUOTE_AGE:
+            issues.append(f'{quote["source"]} quote is stale')
+        elif age < -MAX_FUTURE_OFFSET:
+            issues.append(f'{quote["source"]} quote is dated in the future')
+    skew = abs(times[0] - times[1])
+    if skew > MAX_QUOTE_SKEW:
+        issues.append("Venue quote timestamps are too far apart")
+    midpoint_gap_bps = None
+    if not issues:
+        kraken_mid, coinbase_mid = (
+            (Decimal(quote["bid"]) + Decimal(quote["ask"])) / 2 for quote in quotes
+        )
+        midpoint_gap_bps = str((coinbase_mid - kraken_mid) / kraken_mid * 10000)
+    return {
+        "pair": "BTC/USD", "compared_at_utc": now.isoformat(), "quotes": quotes,
+        "quote_skew_seconds": skew.total_seconds(), "comparable": not issues, "issues": issues,
+        "coinbase_vs_kraken_midpoint_bps": midpoint_gap_bps,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sources = parser.add_subparsers(dest="source", required=True)
@@ -84,10 +150,17 @@ def main():
                         help="Write only this UTC date as a replay-ready quote CSV")
     bls = sources.add_parser("bls", help="BLS economic series for research")
     bls.add_argument("series_id")
+    coinbase = sources.add_parser("coinbase", help="Coinbase Exchange top-of-book snapshot")
+    coinbase.add_argument("product")
+    sources.add_parser("compare-btc-usd", help="Check freshness and compare BTC/USD quotes across venues")
     args = parser.parse_args()
     try:
         if args.source == "bls":
             result = bls_observations(args.series_id)
+        elif args.source == "coinbase":
+            result = coinbase_book(args.product)
+        elif args.source == "compare-btc-usd":
+            result = compare_btc_usd()
         else:
             result = kraken_spreads(args.pair)
             if args.replay_date is not None:
