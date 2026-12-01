@@ -238,3 +238,57 @@ def test_negative_review_burns_windows(tmp_path):
     ]
     assert db.execute("SELECT count(*) FROM burned_windows").fetchone()[0] == 280
     db.close()
+
+
+def test_premium_settlement_preserves_missing_and_thin_legs(tmp_path):
+    db = ledger.database(tmp_path / "paper.sqlite3")
+    now = stamp("2026-12-01")
+    for size in (0.01, 0.1):
+        stage.record(db, 55, "kraken", now, now, size, DEFAULT_FEES, True, {"premium_bps": 2.0})
+    entry, due = db.execute("SELECT entry,due FROM decisions LIMIT 1").fetchone()
+    deep = {"asks": [["101", "1"]], "bids": [["100", "1"]]}
+    # Keep five small levels and an additional visible level. Pricing uses all six.
+    thin = {**deep, "bids": [["100", "0.001"]] * 5 + [["99", "0.015"]]}
+    for venue, at, book in (("coinbase", entry, deep), ("coinbase", due, thin), ("kraken", due, deep)):
+        db.execute("INSERT INTO marks VALUES (?,?,?,?)", (at, venue, json.dumps(book), 1))
+    db.execute("INSERT INTO unavailable VALUES (?,?,?)", (entry, "kraken", "missing_trade_coverage"))
+
+    def outcomes():
+        return db.execute("SELECT status,detail,policy,control FROM outcomes ORDER BY seq").fetchall()
+
+    stage.settle(db, due + 7199)
+    assert not outcomes()
+    stage.settle(db, due + 7200)
+    rows = outcomes()
+    assert len(rows) == 2 and all((r["status"], r["policy"], r["control"]) == ("incomplete", None, None) for r in rows)
+    small, large = (json.loads(r["detail"]) for r in rows)
+    missing = {"venue": "kraken", "phase": "entry", "at": entry, "side": "asks",
+               "reason": "missing_mark", "capture_reason": "missing_trade_coverage"}
+    shallow = {"venue": "coinbase", "phase": "exit", "at": due, "side": "bids",
+               "reason": "insufficient_visible_depth", "visible_btc": "0.020"}
+    assert small["unpriced_legs"] == [missing] and small["requested_btc"] == 0.01
+    assert large["unpriced_legs"] == [shallow, missing] and large["requested_btc"] == 0.1
+    assert small["reason"] == large["reason"] == "missing_covered_books_signed_flow_or_depth"
+    db.execute("INSERT INTO marks VALUES (?,?,?,?)", (entry, "kraken", json.dumps(deep), 1))
+    stage.settle(db, due + 7300)
+    assert outcomes() == rows
+    db.close()
+
+
+def test_premium_late_book_before_deadline_can_still_settle(tmp_path):
+    db = ledger.database(tmp_path / "paper.sqlite3")
+    now = stamp("2026-12-01")
+    stage.record(db, 55, "coinbase", now, now, 0.1, DEFAULT_FEES, True, {"premium_bps": 2.0})
+    entry, due = db.execute("SELECT entry,due FROM decisions").fetchone()
+    book = json.dumps({"asks": [["101", "0.10"]], "bids": [["100", "0.1"]]})
+    for venue in stage.VENUES:
+        db.execute("INSERT INTO marks VALUES (?,?,?,?)", (entry, venue, book, 1))
+    stage.settle(db, due + 60)
+    assert db.execute("SELECT count(*) FROM outcomes").fetchone()[0] == 0
+    for venue in stage.VENUES:
+        db.execute("INSERT INTO marks VALUES (?,?,?,?)", (due, venue, book, 1))
+    stage.settle(db, due + 120)
+    row = db.execute("SELECT status,detail,policy,control FROM outcomes").fetchone()
+    assert row["status"] == "complete" and "unpriced_legs" not in json.loads(row["detail"])
+    assert row["policy"] != row["control"]
+    db.close()
