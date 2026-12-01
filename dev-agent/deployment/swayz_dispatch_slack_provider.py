@@ -18,7 +18,7 @@ from agent.development_provider_context import (
     DevelopmentContextTooLarge, context_digest, encode_development_context, validate_development_paths,
 )
 from agent.protected_admission_writer import require_engaged_stop
-from agent.slack_provider_dispatch import dispatch_once, find_approval
+from agent.slack_provider_dispatch import ProviderCommandFailure, dispatch_once, find_approval
 from agent.slack_provider_status import FAILURES, publish_failure
 from agent.one_shot_activation import run_one_supervised_handoff
 from agent.slack_offline_permit import assert_slack_armed, issue_offline_permit
@@ -151,12 +151,32 @@ def trusted_root_file(path):
     return path
 
 
+def command_failure(stage, stderr):
+    last_line = (stderr or "").rstrip("\n").rsplit("\n", 1)[-1]
+    http_error = re.fullmatch(r"RuntimeError: Provider HTTP status ([1-5][0-9]{2})(?: \((openai|anthropic)\))?", last_line)
+    if http_error:
+        provider = {"openai": "openai", "anthropic": "claude"}.get(http_error[2], stage)
+        return ProviderCommandFailure(provider, "http_" + http_error[1])
+    if last_line in ("PermissionError: Incomplete privileged proof", "PermissionError: Invalid signed stop proof"):
+        return ProviderCommandFailure(stage, "stop_proof_rejected")
+    if last_line in ("PermissionError: Invalid OpenAI proposal", "ValueError: Invalid OpenAI response"):
+        return ProviderCommandFailure("openai", "invalid_data")
+    if last_line == "ValueError: Incomplete Claude response; no review approval":
+        return ProviderCommandFailure("claude", "incomplete_response")
+    exception_name = last_line.partition(":")[0]
+    code = {"PermissionError": "permission_denied", "ValueError": "invalid_data",
+            "json.decoder.JSONDecodeError": "invalid_json", "TimeoutError": "timeout",
+            "urllib.error.URLError": "network_error"}.get(exception_name, "process_failed")
+    return ProviderCommandFailure(stage, code)
+
+
 def provider_command(args, confirmation, *, timeout, context=None):
     # The verified Slack receipt supplies the approval for these fixed legacy
     # entrypoints. No text from the Slack command becomes a shell command.
     payload = confirmation + "\n"
     if context is not None:
         payload += encode_development_context(context) + "\n"
+    stage = "provider_worker" if "--execute-paid" in args else "grant"
     try:
         result = subprocess.run(
             args, input=payload, text=True, capture_output=True, check=True,
@@ -164,21 +184,21 @@ def provider_command(args, confirmation, *, timeout, context=None):
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "PYTHONPATH": str(PROVIDER_ROOT)},
         )
     except subprocess.CalledProcessError as error:
-        lines = (error.stderr or "").splitlines()
-        last_line = lines[-1] if lines else ""
-        http_status = re.fullmatch(r"RuntimeError: Provider HTTP status ([1-5][0-9]{2})", last_line)
-        if http_status:
-            reason = "http_status=" + http_status[1]
-        elif last_line in ("PermissionError: Incomplete privileged proof", "PermissionError: Invalid signed stop proof"):
-            reason = "stop_proof_rejected"
-        else:
-            safe_type = re.match(r"(?:[A-Za-z0-9_]+\.)*([A-Za-z]+(?:Error|Exception)):", last_line)
-            reason = "error=" + (safe_type[1] if safe_type else "unknown")
-        stage = "provider_worker" if "--execute-paid" in args else "grant"
-        print(f"SLACK_PROVIDER_SUBPROCESS_FAILED stage={stage} {reason}", file=sys.stderr)
-        raise
-    output = result.stdout
-    return json.loads(output[output.index("{"):])
+        failure = command_failure(stage, error.stderr)
+        print(f"SLACK_PROVIDER_SUBPROCESS_FAILED stage={failure.stage} code={failure.code}", file=sys.stderr)
+        raise failure from None
+    except subprocess.TimeoutExpired:
+        raise ProviderCommandFailure(stage, "timeout") from None
+    except OSError:
+        raise ProviderCommandFailure(stage, "process_failed") from None
+    try:
+        output = result.stdout
+        document = json.loads(output[output.index("{"):])
+        if not isinstance(document, dict):
+            raise ValueError("Invalid subprocess result")
+        return document
+    except ValueError:
+        raise ProviderCommandFailure(stage, "invalid_data") from None
 
 
 def run_provider(approval, policy, *, context=None):
@@ -207,7 +227,7 @@ def run_provider(approval, policy, *, context=None):
         issued = provider_command([PYTHON, "-B", str(grant), *identity, "--issue-and-publish"],
                                   "AUTHORISE PROVIDER GRANT " + job, timeout=20, context=context)
         if (issued.get("state"), issued.get("job_id"), issued.get("provider_calls")) != ("grant_published", job, 0):
-            raise PermissionError("Signed provider grant publication unconfirmed")
+            raise ProviderCommandFailure("grant", "invalid_data")
         if read_policy() != policy or time.time() > approval.expires_at:
             raise PermissionError("Dispatcher disabled or Slack approval expired before provider calls")
         assert_slack_armed(STOP, policy["stop_generation"])
@@ -324,9 +344,9 @@ def main():
                 )
             finally:
                 if result_path.is_file():
-                    state = protected_json(result_path)["state"]
-                    if state in FAILURES:
-                        publish_failure(approval.slack_job, state)
+                    result = protected_json(result_path)
+                    if result["state"] in FAILURES:
+                        publish_failure(approval.slack_job, result["state"], result.get("failure_detail"))
             print(json.dumps(outcome, sort_keys=True))
 
 

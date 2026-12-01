@@ -7,7 +7,7 @@ from .emergency_stop import EmergencyStop
 from .worker_journal import WorkerJournal
 from pathlib import Path
 from .slack_approval import SlackApprovalStore
-from .slack_provider_status import read_failure, read_review_patch
+from .slack_provider_status import read_failure, read_failure_detail, read_review_patch
 
 
 class WorkerControlService:
@@ -88,8 +88,18 @@ class WorkerControlService:
             if state not in ("passed", "failed", "blocked") and any(
                     store is not None and store.contains(request["job_id"])
                     for store in (self.approvals, self.development_approvals)):
-                state = read_failure(request["job_id"]) or state
+                failure = read_failure(request["job_id"])
+                if failure:
+                    result = {"action": action, "job_id": request["job_id"], "state": failure}
+                    detail = read_failure_detail(request["job_id"], failure)
+                    if detail is not None:
+                        result["failure_detail"] = detail
+                    return result
             result = {"action": "job_status", "job_id": request["job_id"], "state": state}
+            if record is not None and state in ("failed", "blocked"):
+                exit_code = record[1]
+                code = f"exit_{exit_code}" if type(exit_code) is int and 0 <= exit_code <= 255 else state
+                result["failure_detail"] = {"stage": "offline_execution", "code": code}
             # The supervised worker records a pass with exit code 0 only after cleanup.
             if record is not None and record[:2] == ("passed", 0):
                 result["cleanup_verified"] = True

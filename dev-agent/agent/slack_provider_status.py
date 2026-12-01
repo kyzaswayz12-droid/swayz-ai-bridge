@@ -11,9 +11,23 @@ from .slack_provider_dispatch import SLACK_JOB, _publish_once
 
 
 STATUS_DIR = Path("/var/lib/swayz-slack-provider-status")
-FAILURES = frozenset({"provider_dispatch_failed", "review_rejected", "snapshot_preparation_failed", "offline_dispatch_failed"})
 # Leave space for the status and pinned base in the bridge's completion reply.
 MAX_PATCH_BYTES = 3000
+FAILURE_STAGES = {
+    "provider_dispatch_failed": ("dispatch", "grant", "provider_worker", "openai", "claude"),
+    "review_rejected": ("claude",),
+    "snapshot_preparation_failed": ("snapshot",),
+    "offline_dispatch_failed": ("offline_execution",),
+}
+FAILURES = frozenset(FAILURE_STAGES)
+ERROR_CODE = re.compile(r"http_[1-5][0-9]{2}|timeout|permission_denied|invalid_data|invalid_json|network_error|"
+                        r"stop_proof_rejected|incomplete_response|process_failed|internal_error|review_rejected")
+
+
+def valid_detail(state, detail):
+    return (isinstance(detail, dict) and set(detail) == {"stage", "code"}
+            and detail["stage"] in FAILURE_STAGES.get(state, ())
+            and isinstance(detail["code"], str) and ERROR_CODE.fullmatch(detail["code"]) is not None)
 
 
 def _status_path(job_id):
@@ -29,11 +43,34 @@ def _status_path(job_id):
     return directory / (job_id + ".json")
 
 
-def publish_failure(job_id, state):
+def publish_failure(job_id, state, detail=None):
     if state not in FAILURES:
         raise ValueError("Unknown provider status")
     path = _status_path(job_id)
-    _publish_once(path.parent, path.name, state, mode=0o644)
+    try:
+        if detail is not None:
+            if not valid_detail(state, detail):
+                raise ValueError("Invalid public failure detail")
+            _publish_once(path.parent, path.with_suffix(".detail.json").name, detail, mode=0o644)
+    finally:
+        # Keep the state readable by older control services, even if writing the
+        # optional detail fails. New pollers see the state after the detail.
+        _publish_once(path.parent, path.name, state, mode=0o644)
+
+
+def _read_status_file(path, limit):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > limit:
+            raise PermissionError("Invalid provider status file")
+        payload = stream.read(limit + 1)
+        if len(payload) > limit:
+            raise ValueError("Provider status file exceeds its size limit")
+        return payload
 
 
 def read_failure(job_id):
@@ -41,18 +78,27 @@ def read_failure(job_id):
         return None
     try:
         path = _status_path(job_id)
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 64:
-            raise PermissionError("Invalid provider status file")
-        payload = stream.read(65)
+    payload = _read_status_file(path, 64)
+    if payload is None:
+        return None
     for failure in FAILURES:
         if payload == ('"' + failure + '"').encode("ascii"):
             return failure
     raise ValueError("Invalid provider status value")
+
+
+def read_failure_detail(job_id, state):
+    try:
+        payload = _read_status_file(_status_path(job_id).with_suffix(".detail.json"), 128)
+        if payload is None:
+            return None
+        detail = json.loads(payload)
+    except (ValueError, OSError):
+        # A missing or unreadable optional detail must not hide a terminal state.
+        return None
+    return detail if valid_detail(state, detail) else None
 
 
 def publish_review_patch(job_id, base_sha, patch):

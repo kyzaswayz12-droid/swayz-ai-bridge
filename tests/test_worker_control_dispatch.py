@@ -25,6 +25,12 @@ class WorkerControlDispatchTests(unittest.TestCase):
         self.client.request.return_value = {"action": "status", "stopped": True}
         self.assertIn("ENGAGED", self.dispatch().text)
 
+    def test_job_lookup_shows_failure_detail(self):
+        self.payload["event"]["text"] = "swayz job example"
+        self.client.request.return_value = {"action": "job_status", "job_id": "example", "state": "failed",
+                                            "failure_detail": {"stage": "offline_execution", "code": "exit_1"}}
+        self.assertIn("Stage: offline execution. Code: exit_1.", self.dispatch().text)
+
     def test_suggest_uses_live_counts_and_replies_in_the_same_thread(self):
         self.payload["event"].update(text="swayz suggest", thread_ts="123.0")
         self.client.request.return_value = {
