@@ -1,14 +1,11 @@
 """Exercise both release adapters on disposable, GitHub-hosted Ubuntu fixtures."""
 import importlib.util
 import io
-import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import tarfile
 import tempfile
-import time
 
 here = Path(__file__).resolve()
 if __name__ != "__main__" or here.parts[:4] != ("/", "home", "runner", "work") or os.environ.get("SUDO_USER") != "runner":
@@ -72,7 +69,9 @@ def bridge(root):
     source = (b"from http.server import BaseHTTPRequestHandler, HTTPServer\n"
               b"class Handler(BaseHTTPRequestHandler):\n def do_GET(self):\n"
               b"  self.send_response(200); self.end_headers(); self.wfile.write(b'{\"ok\": true}')\n"
-              b"HTTPServer(('0.0.0.0',8000),Handler).serve_forever()\n")
+              b"class Worker:\n def request(self, action):\n  return {'stopped': action == 'status'}\n"
+              b"def make_remote_control_client(): return Worker()\n"
+              b"if __name__ == '__main__': HTTPServer(('0.0.0.0',8000),Handler).serve_forever()\n")
     files = {"__init__.py": b"", "main.py": source}
     (build / "app").mkdir()
     for name, value in files.items():
@@ -112,19 +111,18 @@ def learner(root):
     r.execute("/usr/bin/python3", "-m", "venv", "--without-pip", real / ".venv")
     probe = root / "only-on-host"
     probe.touch()
-    source = (f"import sqlite3,time\nfrom pathlib import Path\nfolder=Path('{r.PAPER}')\n"
-              "with sqlite3.connect(folder/'paper.sqlite3') as db:\n"
-              " db.execute('create table if not exists settings(key primary key, value)')\n"
-              " db.execute('replace into settings values(?,?)',('last_successful_tick', int(time.time())))\n"
-              "(folder/'version').write_text('initial')\n").encode()
-    improved = source.replace(b"'initial'", b"'updated'") + f"assert not Path('{probe}').exists()\n".encode()
-    files = {"__init__.py": b"", "scenarios/__init__.py": b"", "scenarios/continuous.py": source}
+    r.execute("/usr/bin/python3", "-m", "pip", "--python", real / ".venv/bin/python", "install",
+              "--only-binary=:all:", "numpy>=1.26,<3", "pandas>=2.2,<3", "scikit-learn>=1.4,<2", timeout=150)
+    raw = r.fetch("https://codeload.github.com/" + r.REPO + "/tar.gz/" + START, 12 << 20)
+    files = r.archive_tree(raw, "trading")
+    source = files["scenarios/continuous.py"]
+    improved = source + f"\nif __name__ == '__main__':\n    assert not Path('{probe}').exists()\n    Path('{r.PAPER}/version').write_text('updated')\n".encode()
     for name, content in files.items():
         dest = real / "trading" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(content)
     unit = (f"[Service]\nType=oneshot\nWorkingDirectory={r.LEARNER}\nStateDirectory={r.PAPER.name}\n"
-            f"ExecStart={r.LEARNER}/.venv/bin/python -B -m trading.scenarios.continuous %i\n"
+            f"ExecStart={r.LEARNER}/.venv/bin/python -B -m trading.scenarios.continuous %i --database {r.PAPER}/paper.sqlite3 --captures {r.CAPTURE} --inbox {r.INBOX}\n"
             "ProtectHome=yes\nProtectSystem=strict\nPrivateNetwork=yes\nPrivateTmp=yes\n"
             "NoNewPrivileges=yes\nCapabilityBoundingSet=CAP_DAC_READ_SEARCH\nUMask=0077\n"
             f"ReadOnlyPaths={r.CAPTURE} {r.INBOX}\n")

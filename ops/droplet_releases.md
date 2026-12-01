@@ -1,6 +1,6 @@
 # Swayz application releases
 
-Enroll each host once by running the commit-pinned droplet_releases.py installer as its administrator. An existing installation of the pinned staging runner is reused. Enrollment starts staging and release checks. It posts ENROLLED to the existing private health channel. Production activation begins only on an approved change.
+Enroll each host once by running the commit-pinned droplet_releases.py installer as its administrator. An existing installation of the pinned staging runner is reused. Enrollment starts staging and release checks. It posts ENROLLED to the existing private health channel, then BASELINE VERIFIED after comparing the installed application files with GitHub. Production activation begins only on an approved change.
 
 ## Operator sequence
 
@@ -12,7 +12,7 @@ Enroll each host once by running the commit-pinned droplet_releases.py installer
 
 ## Scope and recovery
 
-The bridge retains its runtime image, environment, credentials and endpoints. Docker switches its application directory and retains its preceding container. Both local HTTP and Docker health must pass. The learner retains its existing interpreter, virtual environment and systemd schedule. A release mounts its tested trading package only inside the tick and training service. Capture, watchdog and the executor use their existing installations. A successful, fresh paper-ledger tick and resumed timers are required. Rollback restores code and service configuration. Paper-ledger and bridge database writes persist across a code rollback.
+The bridge retains its runtime image, environment, credentials and endpoints. Docker switches its application directory and retains its preceding container. Local HTTP and Docker health must pass and the worker must report STOP engaged. The learner retains its existing interpreter, virtual environment and systemd schedule. A release mounts its tested trading package only inside the tick and training service. Capture, watchdog and the executor use their existing installations. A successful, fresh paper-ledger tick and resumed timers are required. Rollback restores code and service configuration. Paper-ledger and bridge database writes persist across a code rollback.
 
 The service checks GitHub's authenticated merge identity, both repository identities, role branches, merge parentage, exact tested tree and recency. It checks that application files match the expected installed baseline. Staging and release services share a lock. An interrupted switch restores the previous application on the next poll before another release is processed. A failed revision is consumed once. Fix the cause on the staging branch and approve the new revision. Each host reports separately. A two-host change can therefore have different outcomes on the two hosts.
 

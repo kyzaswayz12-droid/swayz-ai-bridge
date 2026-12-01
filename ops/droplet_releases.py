@@ -234,6 +234,15 @@ def bridge_health():
         require(json.load(response) == {"ok": True}, "bridge health endpoint failed")
 
 
+def worker_stopped(cid):
+    probe = ('from app.main import make_remote_control_client; '
+             'assert make_remote_control_client().request("status")["stopped"] is True')
+    try:
+        docker("exec", "-w", "/srv", cid, "python", "-B", "-c", probe)
+    except subprocess.CalledProcessError:
+        raise Refused("worker STOP could not be verified") from None
+
+
 def wait_bridge(cid):
     for _ in range(50):
         try:
@@ -242,6 +251,7 @@ def wait_bridge(cid):
                 break
             if item and item["Id"] == cid and item["State"]["Running"] and item["State"]["Health"]["Status"] == "healthy":
                 bridge_health()
+                worker_stopped(cid)
                 return
         except (OSError, KeyError, Refused, ValueError):
             pass
@@ -353,6 +363,7 @@ def prepare(role, approved, state):
     if role == "bridge":
         old = read_container(BRIDGE)
         validate_bridge(old, state)
+        worker_stopped(old["Id"])
         prepare_tree(role, state, sha, installed_bridge(old["Id"]))
         tx.update(old=old["Id"], staged="swayz-release-" + sha[:16], backup="swayz-previous-" + old["Id"][:16])
         require(not read_container(tx["staged"]) and not read_container(tx["backup"]), "existing release container requires review")
@@ -448,6 +459,26 @@ def update(role, state):
         state.update(transaction=None, release=tx["release"], blocked=tx["sha"], message=f"ROLLED BACK | {tx['sha']} | previous application healthy")
         save(role, state)
         return
+    if state.get("verify_baseline"):
+        if role == "bridge":
+            live = read_container(BRIDGE)
+            validate_bridge(live, state)
+            data = installed_bridge(live["Id"])
+        else:
+            require(LEARNER.resolve().name == "continuous-learning-" + START[role], "learner baseline path differs")
+            require(hashlib.sha256((UNITS / TEMPLATE).read_bytes()).hexdigest() == LEARNER_UNIT_HASH,
+                    "learner service definition differs from the reviewed version")
+            data = disk_tree(LEARNER / "trading")
+        expected = archive_tree(fetch("https://codeload.github.com/" + REPO + "/tar.gz/" + state["sha"], 12 << 20),
+                                "app" if role == "bridge" else "trading")
+        differences = sorted(p for p in set(expected) | set(data) if expected.get(p) != data.get(p))
+        if differences:
+            # Only repository-safe filenames can be included in a private diagnostic.
+            names = [n for n in differences if re.fullmatch(r"[A-Za-z_0-9./-]{1,120}", n)]
+            raise Refused("installed baseline differs in " + str(len(differences)) + " file(s): " + ", ".join(names[:8]))
+        state.update(verify_baseline=False, message="BASELINE VERIFIED | " + state["sha"])
+        save(role, state)
+        return
     receipt = TEST_STATE / ("result-" + role + ".json")
     if not receipt.exists():
         return
@@ -521,7 +552,7 @@ def install():
             fcntl.flock(service_lock, fcntl.LOCK_EX)
             if not statefile(role).exists():
                 require(ref(role, "release") == START[role], "release branch already advanced; enrollment requires baseline review")
-                save(role, {"sha": START[role], "release": START[role], "message": "ENROLLED | live updates require an approved release"})
+                save(role, {"sha": START[role], "release": START[role], "verify_baseline": True, "message": "ENROLLED | live updates require an approved release"})
             atomic(BASE / "release.py", Path(__file__).read_bytes(), 0o644)
             service = (f"[Unit]\nDescription=Apply owner-approved Swayz {role} releases\nAfter=network-online.target docker.service\n"
                        f"[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -IB {BASE}/release.py poll {role}\n"
