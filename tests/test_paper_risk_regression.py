@@ -41,5 +41,28 @@ class TestPortfolioRisk(unittest.TestCase):
         except Exception as e:
             self.fail(f"validate() raised an exception unexpectedly: {e}")
 
+
+class TestPortfolioRiskRegression(unittest.TestCase):
+    def test_gross_exposure_limit_raised_with_exact_message(self):
+        pr = PortfolioRisk()
+        starting_equity = Decimal("100000")
+        equity = Decimal("99500")
+        peak_equity = Decimal("110000")
+        gross_exposure = Decimal("24875")
+        proposed_notional = Decimal("24875.01")
+
+        with self.assertRaises(ValueError) as ctx:
+            pr.validate(
+                starting_equity=starting_equity,
+                equity=equity,
+                peak_equity=peak_equity,
+                gross_exposure=gross_exposure,
+                proposed_notional=proposed_notional,
+                kill_switch=False,
+            )
+        # Assert the exception message matches exactly
+        self.assertEqual(str(ctx.exception), "Gross exposure limit")
+
+
 if __name__ == "__main__":
     unittest.main()
