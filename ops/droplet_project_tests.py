@@ -143,6 +143,7 @@ def container_args(role, image, path):
         "--cpus=" + ("0.35" if role == "bridge" else "0.65"),
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=96m,mode=1777",
         "--log-driver=local", "--log-opt", "max-size=64k", "--log-opt", "max-file=1",
+        "--log-opt", "compress=false",
         "--mount", f"type=bind,source={path},target=/candidate.tgz,readonly",
         "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "OPENBLAS_NUM_THREADS=1",
         "-e", "OMP_NUM_THREADS=1", "-e", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
@@ -169,7 +170,10 @@ def test_revision(role, sha, image):
         path.chmod(0o444)
         docker(*container_args(role, image, path))
         try:
-            docker("start", name)
+            try:
+                docker("start", name)
+            except subprocess.CalledProcessError as exc:
+                raise RuntimeError("Could not start isolated test container: " + exc.stderr.strip()[:800]) from exc
             try:
                 code = int(docker("wait", name, timeout=300))
             except subprocess.TimeoutExpired:
@@ -231,7 +235,7 @@ def build_image(role):
         (build / "Dockerfile").write_text(
             "FROM " + base_image + "\nCOPY requirements.txt /tmp/requirements.txt\n"
             "RUN python -m pip install --no-cache-dir --only-binary=:all: -r /tmp/requirements.txt\n"
-            "COPY run-tests.py /run-tests.py\nUSER 65534:65534\n")
+            "RUN touch /candidate.tgz\nCOPY run-tests.py /run-tests.py\nUSER 65534:65534\n")
         tag = "swayz-project-tests:" + role
         print("Preparing isolated test image; the first install can take several minutes.", flush=True)
         subprocess.run(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "build",
