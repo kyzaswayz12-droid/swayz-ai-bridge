@@ -19,6 +19,26 @@ PROVIDER_FAILURE_MESSAGES = {
 }
 _TERMINAL = frozenset({"passed", "failed", "blocked"}) | PROVIDER_FAILURE_MESSAGES.keys()
 _SLACK_TS = re.compile(r"[0-9]{1,15}\.[0-9]{1,9}")
+_STAGE_LABELS = {
+    "dispatch": "dispatch", "grant": "grant", "provider_worker": "provider worker",
+    "openai": "OpenAI", "claude": "Claude", "snapshot": "snapshot preparation",
+    "offline_execution": "offline execution",
+}
+_PUBLIC_CODE = re.compile(r"http_[1-5][0-9]{2}|exit_[0-9]{1,3}|timeout|permission_denied|invalid_data|invalid_json|"
+                          r"network_error|stop_proof_rejected|incomplete_response|process_failed|internal_error|"
+                          r"review_rejected|failed|blocked")
+
+
+def failure_summary(result):
+    """Only render known worker fields into the Slack message."""
+    detail = result.get("failure_detail")
+    if result.get("state") not in _TERMINAL or result.get("state") == "passed" or not isinstance(detail, dict):
+        return ""
+    stage, code = detail.get("stage"), detail.get("code")
+    if (not isinstance(stage, str) or stage not in _STAGE_LABELS
+            or not isinstance(code, str) or not _PUBLIC_CODE.fullmatch(code)):
+        return ""
+    return f" Stage: {_STAGE_LABELS[stage]}. Code: {code}."
 
 
 def slack_job_id(channel, event_ts):
@@ -50,6 +70,7 @@ async def report_due_jobs(store, channel, client, post_message, now):
             message = f"Job {job_id}: {PROVIDER_FAILURE_MESSAGES[state]}"
         else:
             message = f"Job {job_id}: {state}. Cleanup: {cleanup}."
+        message += failure_summary(result)
         review_patch = result.get("review_patch")
         options = {}
         if state == "passed" and verified is True and review_patch is not None:

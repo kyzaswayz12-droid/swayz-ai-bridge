@@ -81,6 +81,7 @@ class SlackProviderDispatchTests(unittest.TestCase):
         self.assertIsNone(self.lookup())
         saved = json.loads((self.claims / (self.job + ".result.json")).read_text())
         self.assertEqual(saved["state"], "provider_dispatch_failed")
+        self.assertEqual(saved["failure_detail"], {"stage": "dispatch", "code": "timeout"})
 
     def test_provider_job_mismatch_is_rejected(self):
         approval = self.lookup()

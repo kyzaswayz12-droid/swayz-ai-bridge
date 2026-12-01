@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import tempfile
 
 from .control_authentication import verify_control_request
@@ -15,6 +16,29 @@ from .control_authentication import verify_control_request
 
 SLACK_JOB = re.compile(r"slack-[a-f0-9]{24}")
 APPROVAL_TTL_SECONDS = 120
+
+
+class ProviderCommandFailure(RuntimeError):
+    def __init__(self, stage, code):
+        super().__init__(stage, code)
+        self.stage = stage
+        self.code = code
+
+
+def failure_detail(stage, error):
+    if isinstance(error, ProviderCommandFailure):
+        return {"stage": error.stage, "code": error.code}
+    if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        code = "timeout"
+    elif isinstance(error, PermissionError):
+        code = "permission_denied"
+    elif isinstance(error, ValueError):
+        code = "invalid_data"
+    elif isinstance(error, subprocess.CalledProcessError):
+        code = "process_failed"
+    else:
+        code = "internal_error"
+    return {"stage": stage, "code": code}
 
 
 @dataclass(frozen=True)
@@ -101,9 +125,12 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_r
             raise PermissionError("Provider result does not match the claimed Slack run")
     except Exception as exc:
         _publish_once(claims, approval.slack_job + ".result.json",
-                      {**context, "state": "provider_dispatch_failed", "error": type(exc).__name__})
+                      {**context, "state": "provider_dispatch_failed", "error": type(exc).__name__,
+                       "failure_detail": failure_detail("dispatch", exc)})
         raise
     outcome = {**context, "state": state, "proposal_sha256": digest}
+    if state == "review_rejected":
+        outcome["failure_detail"] = {"stage": "claude", "code": "review_rejected"}
     if state == "operator_review_required":
         try:
             prepared = prepare_reviewed(approval, digest)
@@ -113,7 +140,8 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_r
             outcome.update(state="snapshot_ready", metadata=prepared["metadata"])
         except Exception as exc:
             _publish_once(claims, approval.slack_job + ".result.json",
-                          {**outcome, "state": "snapshot_preparation_failed", "error": type(exc).__name__})
+                          {**outcome, "state": "snapshot_preparation_failed", "error": type(exc).__name__,
+                           "failure_detail": failure_detail("snapshot", exc)})
             raise
     if outcome["state"] == "snapshot_ready" and execute_reviewed is not None:
         try:
@@ -123,7 +151,8 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_r
             outcome.update(execution)
         except Exception as exc:
             _publish_once(claims, approval.slack_job + ".result.json",
-                          {**outcome, "state": "offline_dispatch_failed", "error": type(exc).__name__})
+                          {**outcome, "state": "offline_dispatch_failed", "error": type(exc).__name__,
+                           "failure_detail": failure_detail("offline_execution", exc)})
             raise
     _publish_once(claims, approval.slack_job + ".result.json", outcome)
     return outcome
