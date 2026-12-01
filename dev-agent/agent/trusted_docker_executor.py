@@ -69,7 +69,7 @@ def execute_trusted_worker(*args, **kwargs):
     raise PermissionError("Production Docker execution is not enabled")
 
 
-def validate_admitted_worker_plan(*, control_db: str, journal_db: str, **plan_args):
+def validate_admitted_worker_plan(*, control_db: str, journal_db: str, scoped_manifest=None, **plan_args):
     """Offline gate for a previously admitted job; never executes Docker.
 
     Both databases must exist. Read-only queries cannot create or enable
@@ -89,10 +89,11 @@ def validate_admitted_worker_plan(*, control_db: str, journal_db: str, **plan_ar
         except sqlite3.Error as exc:
             raise PermissionError("Required state database unreadable") from exc
 
-    stop = read_one(control_db, "SELECT stopped FROM agent_control WHERE id=1")
-    if stop != (0,):
-        raise PermissionError("Emergency stop engaged or invalid")
+    from .persistent_stop_guard import PersistentStopGuard
+
     job_id = plan_args.get("job_id")
+    PersistentStopGuard(control_db).require_running(
+        job_id=job_id, manifest=scoped_manifest, scoped_only=scoped_manifest is not None)
     if not isinstance(job_id, str):
         raise PermissionError("Job ID required")
     admitted = read_one(journal_db, "SELECT state FROM worker_jobs WHERE job_id=?", (job_id,))
@@ -104,7 +105,7 @@ def validate_admitted_worker_plan(*, control_db: str, journal_db: str, **plan_ar
 def validate_signed_admitted_worker_plan(
     *, raw: bytes, signature: str, secret: bytes,
     expected_manifest: str, expected_repository: str,
-    expected_commit_sha: str, **plan_args,
+    expected_commit_sha: str, scoped=False, **plan_args,
 ):
     """Verify signed job identity before read-only admission and plan checks.
 
@@ -119,7 +120,7 @@ def validate_signed_admitted_worker_plan(
             or job.repository != expected_repository
             or job.commit_sha != expected_commit_sha):
         raise PermissionError("Signed job identity mismatch")
-    return validate_admitted_worker_plan(**plan_args)
+    return validate_admitted_worker_plan(scoped_manifest=expected_manifest if scoped else None, **plan_args)
 
 
 def validate_reserved_signed_worker_plan(

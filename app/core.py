@@ -108,6 +108,46 @@ class Store:
                 "day TEXT NOT NULL, user_id TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, user_id))"
             )
 
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS slack_job_reports ("
+                "job_id TEXT PRIMARY KEY, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, "
+                "checked_at INTEGER NOT NULL DEFAULT 0, delivery TEXT NOT NULL DEFAULT 'pending')"
+            )
+
+    def register_job_report(self, job_id: str, channel: str, thread_ts: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO slack_job_reports (job_id, channel, thread_ts) VALUES (?, ?, ?)",
+                (job_id, channel, thread_ts),
+            )
+
+    def pending_job_reports(self, channel: str, now: int):
+        with self._lock:
+            return self._conn.execute(
+                "SELECT job_id, thread_ts FROM slack_job_reports "
+                "WHERE channel = ? AND delivery = 'pending' AND checked_at <= ? "
+                "ORDER BY checked_at, job_id LIMIT 20", (channel, now - 15),
+            ).fetchall()
+
+    def record_job_report_check(self, job_id: str, now: int) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE slack_job_reports SET checked_at = ? WHERE job_id = ?", (now, job_id))
+
+    def claim_job_report(self, job_id: str) -> bool:
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE slack_job_reports SET delivery = 'sending' WHERE job_id = ? AND delivery = 'pending'",
+                (job_id,),
+            )
+            return cursor.rowcount == 1
+
+    def mark_job_report_sent(self, job_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE slack_job_reports SET delivery = 'sent' WHERE job_id = ? AND delivery = 'sending'",
+                (job_id,),
+            )
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

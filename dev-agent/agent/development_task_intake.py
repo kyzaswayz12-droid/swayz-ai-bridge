@@ -11,7 +11,7 @@ from pathlib import Path
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-def submit_verified_task(*, db_path, job_db, control_db, job_id, task, now):
+def submit_verified_task(*, db_path, job_db, control_db, job_id, task, now, scoped_manifest=None):
     if not isinstance(job_id, str) or not _ID.fullmatch(job_id):
         raise ValueError("Invalid job ID")
     if not isinstance(task, str) or not 1 <= len(task.strip()) <= 400:
@@ -20,7 +20,7 @@ def submit_verified_task(*, db_path, job_db, control_db, job_id, task, now):
         raise ValueError("Timezone-aware clock required")
     from .persistent_stop_guard import PersistentStopGuard
     guard = PersistentStopGuard(control_db)
-    guard.require_running()
+    guard.require_running(job_id=job_id, manifest=scoped_manifest, scoped_only=scoped_manifest is not None)
     path = Path(db_path)
     if not path.is_absolute() or path.is_symlink() or not path.is_file():
         raise PermissionError("Pre-provisioned task queue required")
@@ -45,7 +45,7 @@ def submit_verified_task(*, db_path, job_db, control_db, job_id, task, now):
     with sqlite3.connect(str(path), timeout=10, isolation_level=None) as db:
         db.execute("BEGIN IMMEDIATE")
         try:
-            guard.require_running()
+            guard.require_running(job_id=job_id, manifest=scoped_manifest, scoped_only=scoped_manifest is not None)
             if db.execute("SELECT 1 FROM development_tasks WHERE job_id=?", (job_id,)).fetchone():
                 raise PermissionError("Duplicate job")
             db.execute(

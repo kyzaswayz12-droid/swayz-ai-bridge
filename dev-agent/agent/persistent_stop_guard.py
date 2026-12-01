@@ -14,7 +14,7 @@ class PersistentStopGuard:
             raise PermissionError("Authoritative control database unavailable")
         self.path = p
 
-    def require_running(self):
+    def require_running(self, *, job_id=None, manifest=None, scoped_only=False):
         p = self.path
         if p.is_symlink() or not p.is_file():
             raise PermissionError("Control database changed or missing")
@@ -23,6 +23,10 @@ class PersistentStopGuard:
                 rows = db.execute("SELECT stopped FROM agent_control WHERE id=1").fetchall()
         except sqlite3.Error as exc:
             raise PermissionError("Control database unavailable") from exc
-        if rows != [(0,)]:
-            raise PermissionError("Emergency stop engaged or invalid")
-        return None
+        if rows == [(0,)] and not scoped_only:
+            return
+        if rows == [(1,)] and job_id is not None and manifest is not None:
+            from .slack_offline_permit import require_offline_permit
+            require_offline_permit(p, job_id, manifest)
+            return
+        raise PermissionError("Emergency stop engaged or invalid")

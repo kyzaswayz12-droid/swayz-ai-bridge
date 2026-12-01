@@ -40,7 +40,7 @@ def provider_transport(provider: str, payload: dict, api_key: str, *,
             # which might contain provider or user-controlled sensitive data.
             body=response.read(1024*1024+1)
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"Provider HTTP status {exc.code}") from None
+        raise RuntimeError(f"Provider HTTP status {exc.code} ({provider})") from None
     if not isinstance(body,bytes) or len(body)>1024*1024:
         raise ValueError("Provider response too large")
     return body

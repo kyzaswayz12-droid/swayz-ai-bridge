@@ -1,0 +1,359 @@
+"""Run a reviewed offline test from one scoped Slack approval."""
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from agent.development_provider_context import (
+    DevelopmentContextTooLarge, context_digest, encode_development_context, validate_development_paths,
+)
+from agent.protected_admission_writer import require_engaged_stop
+from agent.slack_provider_dispatch import ProviderCommandFailure, dispatch_once, find_approval
+from agent.slack_provider_status import FAILURES, publish_failure
+from agent.one_shot_activation import run_one_supervised_handoff
+from agent.slack_offline_permit import assert_slack_armed, issue_offline_permit
+from agent.snapshot_reverification import verify_snapshot_before_execution
+from deployment.swayz_one_shot_window import CONFIG, INBOX, JOBS, JOURNAL, KEY, QUEUE, STOP, admit_held_task, protected_json
+from deployment.swayz_prepare_reviewed_provider_job import HELD_DB, METADATA_ROOT, SNAPSHOT_ROOT, prepare
+
+
+POLICY = Path("/etc/swayz-collaboration/slack-provider-dispatch.json")
+CLAIMS = Path("/opt/swayz/activation-stage/slack-provider-claims")
+PROVIDER_ROOT = Path("/opt/swayz/provider-only")
+PROOF = "swayz-provider-stop-proof.service"
+PYTHON = "/usr/bin/python3"
+SYSTEMCTL = "/usr/bin/systemctl"
+RUNUSER = "/usr/sbin/runuser"
+
+
+def read_policy():
+    if not os.path.lexists(POLICY):
+        return None
+    policy = protected_json(trusted_root_file(POLICY))
+    fields = {"enabled", "approval_db", "control_auth_key", "owner", "channel", "base_sha",
+              "grant_script_sha256", "worker_script_sha256", "image_digest", "stop_generation", "armed_at"}
+    if (not isinstance(policy, dict) or set(policy) - {"development"} != fields
+            or type(policy["enabled"]) is not bool):
+        raise PermissionError("Invalid dispatcher policy")
+    if not policy["enabled"]:
+        return None
+    if (any(not isinstance(policy[k], str) for k in fields - {"enabled", "stop_generation", "armed_at"})
+            or any(type(policy[k]) is not int or policy[k] < 0 for k in ("stop_generation", "armed_at"))
+            or not re.fullmatch(r"[a-f0-9]{40}", policy["base_sha"])
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", policy["image_digest"])):
+        raise PermissionError("Invalid dispatcher policy identity")
+    if "development" in policy:
+        validate_development_policy(policy["development"])
+    return policy
+
+
+def validate_development_policy(profile):
+    fields = {"repository", "base_sha", "baseline_files", "source_files", "editable_files"}
+    if (not isinstance(profile, dict) or set(profile) != fields
+            or not isinstance(profile["repository"], str) or not Path(profile["repository"]).is_absolute()
+            or not isinstance(profile["base_sha"], str) or not re.fullmatch(r"[a-f0-9]{40}", profile["base_sha"])):
+        raise PermissionError("Invalid development repository policy")
+    for key, limit in (("baseline_files", 400), ("source_files", 12), ("editable_files", 12)):
+        paths = profile[key]
+        if not isinstance(paths, list) or not 1 <= len(paths) <= limit:
+            raise PermissionError("Invalid development file scope")
+        validate_development_paths(paths)
+        if len(set(paths)) != len(paths):
+            raise PermissionError("Duplicate development policy path")
+    if not set(profile["source_files"]).issubset(profile["baseline_files"]):
+        raise PermissionError("Provider source must come from the pinned baseline")
+
+
+def select_development_context(approval, profile, stop_generation, baseline):
+    task = approval.task.lower()
+    words = set(re.findall(r"[a-z0-9]{3,}", task))
+    sources = {path: baseline[path].decode("utf-8") for path in profile["source_files"]}
+
+    def relevance(path):
+        filename = Path(path).name.lower()
+        path_words = set(re.findall(r"[a-z0-9]{3,}", path.lower()))
+        identifiers = set(re.findall(r"[a-z0-9]{3,}", sources[path].lower()))
+        return filename in task, len(words & path_words), len(words & identifiers)
+
+    context = {
+        "description": approval.task, "receipt_sha256": approval.receipt_sha256,
+        "stop_generation": stop_generation, "source_files": {},
+        "editable_files": profile["editable_files"],
+    }
+    for path in sorted(sources, key=relevance, reverse=True):
+        context["source_files"][path] = sources[path]
+        try:
+            encode_development_context(context)
+        except DevelopmentContextTooLarge:
+            del context["source_files"][path]
+            if relevance(path)[0]:
+                raise
+    context["editable_files"] = [
+        path for path in context["editable_files"]
+        if path not in baseline or path in context["source_files"]
+    ]
+    encode_development_context(context)
+    return context
+
+
+def development_inputs(approval, policy):
+    profile = policy["development"]
+    repo = Path(profile["repository"])
+    if repo.resolve() != repo or not repo.is_dir():
+        raise PermissionError("Protected repository checkout is required")
+    for path in (repo, *repo.parents):
+        info = path.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError("Development repository must be controlled by root")
+    trusted_root_file(repo / ".git" / "config")
+    git = ["/usr/bin/git", "--no-pager", "-C", str(repo)]
+    env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "1"}
+    baseline = {}
+    total = 0
+    for path in profile["baseline_files"]:
+        entry = subprocess.check_output([*git, "ls-tree", profile["base_sha"], "--", path],
+                                        env=env, timeout=10)
+        header, separator, name = entry.rstrip(b"\n").partition(b"\t")
+        if not separator or name != path.encode("ascii") or not re.fullmatch(rb"100(?:644|755) blob [a-f0-9]{40}", header):
+            raise PermissionError("Baseline entry is not a regular pinned Git file")
+        blob = header.split()[-1].decode("ascii")
+        size = int(subprocess.check_output([*git, "cat-file", "-s", blob], env=env, timeout=10))
+        total += size
+        if total > 4 * 1024 * 1024:
+            raise PermissionError("Pinned Python baseline exceeds snapshot size limit")
+        baseline[path] = subprocess.check_output([*git, "cat-file", "blob", blob], env=env, timeout=10)
+    new_paths = sorted(set(profile["editable_files"]) - baseline.keys())
+    if new_paths and subprocess.check_output([*git, "ls-tree", profile["base_sha"], "--", *new_paths],
+                                              env=env, timeout=10):
+        raise PermissionError("Existing editable files must be included in the pinned baseline")
+    return select_development_context(approval, profile, policy["stop_generation"], baseline), baseline
+
+
+def trusted_root_file(path):
+    path = Path(path)
+    if not path.is_absolute() or path.resolve() != path or not path.is_file():
+        raise PermissionError("Invalid trusted path")
+    for part in (path, *path.parents):
+        info = part.stat()
+        if info.st_uid != 0 or stat.S_IMODE(info.st_mode) & 0o022:
+            raise PermissionError("Trusted path writable by an unprivileged account")
+    return path
+
+
+def command_failure(stage, stderr):
+    last_line = (stderr or "").rstrip("\n").rsplit("\n", 1)[-1]
+    http_error = re.fullmatch(r"RuntimeError: Provider HTTP status ([1-5][0-9]{2})(?: \((openai|anthropic)\))?", last_line)
+    if http_error:
+        provider = {"openai": "openai", "anthropic": "claude"}.get(http_error[2], stage)
+        return ProviderCommandFailure(provider, "http_" + http_error[1])
+    if last_line in ("PermissionError: Incomplete privileged proof", "PermissionError: Invalid signed stop proof"):
+        return ProviderCommandFailure(stage, "stop_proof_rejected")
+    if last_line in ("PermissionError: Invalid OpenAI proposal", "ValueError: Invalid OpenAI response"):
+        return ProviderCommandFailure("openai", "invalid_data")
+    if last_line == "ValueError: Incomplete Claude response; no review approval":
+        return ProviderCommandFailure("claude", "incomplete_response")
+    exception_name = last_line.partition(":")[0]
+    code = {"PermissionError": "permission_denied", "ValueError": "invalid_data",
+            "json.decoder.JSONDecodeError": "invalid_json", "TimeoutError": "timeout",
+            "urllib.error.URLError": "network_error"}.get(exception_name, "process_failed")
+    return ProviderCommandFailure(stage, code)
+
+
+def provider_command(args, confirmation, *, timeout, context=None):
+    # The verified Slack receipt supplies the approval for these fixed legacy
+    # entrypoints. No text from the Slack command becomes a shell command.
+    payload = confirmation + "\n"
+    if context is not None:
+        payload += encode_development_context(context) + "\n"
+    stage = "provider_worker" if "--execute-paid" in args else "grant"
+    try:
+        result = subprocess.run(
+            args, input=payload, text=True, capture_output=True, check=True,
+            cwd=PROVIDER_ROOT, timeout=timeout,
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "PYTHONPATH": str(PROVIDER_ROOT)},
+        )
+    except subprocess.CalledProcessError as error:
+        failure = command_failure(stage, error.stderr)
+        print(f"SLACK_PROVIDER_SUBPROCESS_FAILED stage={failure.stage} code={failure.code}", file=sys.stderr)
+        raise failure from None
+    except subprocess.TimeoutExpired:
+        raise ProviderCommandFailure(stage, "timeout") from None
+    except OSError:
+        raise ProviderCommandFailure(stage, "process_failed") from None
+    try:
+        output = result.stdout
+        document = json.loads(output[output.index("{"):])
+        if not isinstance(document, dict):
+            raise ValueError("Invalid subprocess result")
+        return document
+    except ValueError:
+        raise ProviderCommandFailure(stage, "invalid_data") from None
+
+
+def run_provider(approval, policy, *, context=None):
+    if read_policy() != policy or time.time() > approval.expires_at:
+        raise PermissionError("Dispatcher disabled or Slack approval expired")
+    job = approval.provider_job
+    base_sha = policy["development"]["base_sha"] if context is not None else policy["base_sha"]
+    grant = trusted_root_file(PROVIDER_ROOT / "deployment/swayz_provider_grant_operator.py")
+    worker = trusted_root_file(PROVIDER_ROOT / "deployment/swayz_provider_worker_one_shot.py")
+    for path, key in ((grant, "grant_script_sha256"), (worker, "worker_script_sha256")):
+        if hashlib.sha256(path.read_bytes()).hexdigest() != policy[key]:
+            raise PermissionError("Provider entrypoint does not match the pinned release")
+    require_engaged_stop()
+    assert_slack_armed(STOP, policy["stop_generation"])
+    active = subprocess.run([SYSTEMCTL, "is-active", "--quiet", PROOF], timeout=10, check=False)
+    if active.returncode != 3:
+        raise PermissionError("Provider proof service must be inactive before dispatch")
+    try:
+        subprocess.run([SYSTEMCTL, "start", PROOF], timeout=20, check=True)
+        if read_policy() != policy or time.time() > approval.expires_at:
+            raise PermissionError("Dispatcher disabled or Slack approval expired")
+        assert_slack_armed(STOP, policy["stop_generation"])
+        identity = ["--job", job, "--base-sha", base_sha]
+        if context is not None:
+            identity.append("--development")
+        issued = provider_command([PYTHON, "-B", str(grant), *identity, "--issue-and-publish"],
+                                  "AUTHORISE PROVIDER GRANT " + job, timeout=20, context=context)
+        if (issued.get("state"), issued.get("job_id"), issued.get("provider_calls")) != ("grant_published", job, 0):
+            raise ProviderCommandFailure("grant", "invalid_data")
+        if read_policy() != policy or time.time() > approval.expires_at:
+            raise PermissionError("Dispatcher disabled or Slack approval expired before provider calls")
+        assert_slack_armed(STOP, policy["stop_generation"])
+        return provider_command([RUNUSER, "-u", "swayzdev", "--", PYTHON, "-B",
+                                 str(worker), *identity, "--execute-paid"],
+                                "AUTHORISE PAID GPT CLAUDE " + job, timeout=150, context=context)
+    finally:
+        subprocess.run([SYSTEMCTL, "stop", PROOF], timeout=20, check=True)
+
+
+def prepare_snapshot(approval, digest, policy, *, context=None, baseline=None):
+    # The held queue belongs to swayzcontrol. Use its existing staging API
+    # under that account so SQLite sidecar files keep their normal ownership.
+    source = (
+        "import sys; from datetime import datetime, timezone; "
+        "from agent.held_task_staging import stage_held_task; "
+        "stage_held_task(held_db=sys.argv[1], executable_db=sys.argv[2], job_id=sys.argv[3], "
+        "task=sys.argv[4], now=datetime.now(timezone.utc))"
+    )
+    task = f"Run reviewed provider test {approval.provider_job} {digest}"
+    subprocess.run(
+        [RUNUSER, "-u", "swayzcontrol", "--", PYTHON, "-B", "-c", source,
+         str(HELD_DB), QUEUE, approval.slack_job, task],
+        cwd=Path(__file__).resolve().parents[1], timeout=20, check=True,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}, capture_output=True,
+    )
+    return prepare(argparse.Namespace(
+        job=approval.slack_job, provider_job=approval.provider_job,
+        base_sha=policy["development"]["base_sha"] if context is not None else policy["base_sha"],
+        reviewed_digest=digest, image_digest=policy["image_digest"],
+    ), development_context=context, baseline_files=baseline)
+
+
+def execute_snapshot(approval, prepared, policy, *, context=None):
+    if read_policy() != policy:
+        raise PermissionError("Dispatcher policy changed")
+    job = approval.slack_job
+    metadata_path = METADATA_ROOT / (job + ".metadata.json")
+    if prepared["metadata"] != str(metadata_path):
+        raise PermissionError("Unexpected protected metadata path")
+    metadata = protected_json(metadata_path)
+    manifest = prepared["manifest_sha256"]
+    snapshot = SNAPSHOT_ROOT / job
+    expected = prepared["expected_hashes"]
+    base_sha = policy["base_sha"]
+    if context is None:
+        valid_scope = set(expected) == {"tests/test_job_label.py"}
+    else:
+        profile = policy["development"]
+        base_sha = profile["base_sha"]
+        baseline = set(profile["baseline_files"])
+        valid_scope = (baseline <= set(expected) <= baseline | set(context["editable_files"])
+                       and prepared.get("development_context_sha256") == context_digest(encode_development_context(context)))
+    if not valid_scope or metadata != {
+        "job_id": job, "commit_sha": base_sha, "manifest_sha256": manifest,
+        "snapshot": str(snapshot), "snapshot_root": str(SNAPSHOT_ROOT),
+        "expected_hashes": expected, "image_digest": policy["image_digest"],
+    }:
+        raise PermissionError("Offline metadata differs from the reviewed test")
+    config = protected_json(CONFIG)
+    approved_images = frozenset(config["approved_image_digests"])
+    if config["job_db"] != JOBS or config["signing_key_file"] != KEY or policy["image_digest"] not in approved_images:
+        raise PermissionError("Executor policy changed")
+    verify_snapshot_before_execution(str(snapshot), expected)
+    with issue_offline_permit(STOP, job_id=job, manifest=manifest, generation=policy["stop_generation"]):
+        admit_held_task(job, scoped_manifest=manifest)
+        return run_one_supervised_handoff(
+            job_id=job, commit_sha=base_sha, manifest_sha256=manifest,
+            snapshot=str(snapshot), snapshot_root=str(SNAPSHOT_ROOT), expected_hashes=expected,
+            image_digest=policy["image_digest"], approved_images=approved_images,
+            queue_db=QUEUE, job_db=JOBS, journal_db=JOURNAL, stop_db=STOP,
+            signing_key_file=KEY, request_directory=INBOX, scoped=True,
+        )
+
+
+def main():
+    if os.geteuid() != 0:
+        raise PermissionError("Root-controlled dispatcher required")
+    policy = read_policy()
+    if policy is None:
+        return
+    if CLAIMS.resolve() != CLAIMS or not CLAIMS.is_dir() or CLAIMS.stat().st_uid != 0 or CLAIMS.stat().st_mode & 0o077:
+        raise PermissionError("Private root-owned claim directory required")
+    if policy["image_digest"] not in protected_json(CONFIG)["approved_image_digests"]:
+        raise PermissionError("Executor image is not approved")
+    key = trusted_root_file(policy["control_auth_key"]).read_bytes()
+    if len(key) < 32:
+        raise PermissionError("Invalid control key")
+    fd = os.open(CLAIMS / ".dispatch.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        approval = find_approval(policy["approval_db"], key=key, owner=policy["owner"],
+                                 channel=policy["channel"], claims=CLAIMS, now=int(time.time()),
+                                 armed_at=policy["armed_at"])
+        if approval is None and "development" in policy:
+            approval = find_approval(policy["approval_db"], key=key, owner=policy["owner"],
+                                     channel=policy["channel"], claims=CLAIMS, now=int(time.time()),
+                                     armed_at=policy["armed_at"], development=True)
+        if approval is not None:
+            context = baseline = None
+
+            def provider(selected):
+                nonlocal context, baseline
+                if selected.task is not None:
+                    context, baseline = development_inputs(selected, policy)
+                return run_provider(selected, policy, context=context)
+
+            result_path = CLAIMS / (approval.slack_job + ".result.json")
+            try:
+                outcome = dispatch_once(
+                    approval, claims=CLAIMS, run_provider=provider,
+                    prepare_reviewed=lambda a, digest: prepare_snapshot(a, digest, policy, context=context, baseline=baseline),
+                    execute_reviewed=lambda a, prepared: execute_snapshot(a, prepared, policy, context=context),
+                )
+            finally:
+                if result_path.is_file():
+                    result = protected_json(result_path)
+                    if result["state"] in FAILURES:
+                        publish_failure(approval.slack_job, result["state"], result.get("failure_detail"))
+            print(json.dumps(outcome, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        # Legacy subprocess output can include provider details. Log only the error class.
+        print("SLACK_PROVIDER_DISPATCH_FAILED", type(error).__name__, file=sys.stderr)
+        raise SystemExit(1) from None

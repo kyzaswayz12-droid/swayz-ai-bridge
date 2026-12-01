@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for fresh Swayz Slack provider approvals
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=15s
+AccuracySec=2s
+Unit=swayz-slack-provider-dispatch.service
+
+[Install]
+WantedBy=timers.target

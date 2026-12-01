@@ -8,6 +8,9 @@ from dataclasses import dataclass
 from .core import Ignore, Reply
 import re
 
+SLACK_APPROVAL_COMMAND = "swayz approve label-validator usd0.05"
+
+
 _JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -32,6 +35,15 @@ def handle_control_event(payload, settings, store, now):
     parts = text.strip().split()
     if len(parts) == 2 and parts[1].lower() == "status":
         message = "Swayz worker control is not connected. No live worker status is available."
+    elif len(parts) == 2 and parts[1].lower() == "suggest":
+        message = "Upgrade suggestions are unavailable while the worker is disconnected."
+    elif len(parts) >= 3 and parts[1].lower() == "run":
+        task = text.strip().split(None, 2)[2]
+        if not 1 <= len(task) <= 400:
+            return Ignore("invalid_control")
+        message = "Development submission unavailable: trusted worker control is not connected."
+    elif text.strip() == SLACK_APPROVAL_COMMAND:
+        message = "Slack approval unavailable: trusted worker control is not connected."
     elif len(parts) == 2 and parts[1].lower() == "stop":
         message = "Swayz stop was NOT executed: trusted worker control is not connected."
     elif len(parts) == 3 and parts[1].lower() == "job" and _JOB.fullmatch(parts[2]):

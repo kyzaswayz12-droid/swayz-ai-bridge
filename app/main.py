@@ -4,9 +4,11 @@ import json
 import logging
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 import httpx
+from app.completion_reporting import poll_job_reports, register_slack_job
 from app.worker_control_dispatch import dispatch_bridge_control
 from app.remote_control_client import RemoteControlClient
 from app.core import Ignore
@@ -26,10 +28,24 @@ async def lifespan(_app: FastAPI):
     except Exception as exc:
         logger.critical("state database unavailable error=%s; check BRIDGE_DB_PATH and volume permissions", type(exc).__name__)
         raise
-    yield
-    store = getattr(app.state, "store", None)
-    if store is not None:
-        store.close()
+    reporter = None
+    if completion_reporting_enabled():
+        channel = Settings.from_env(os.environ).allowed_channel
+        if channel:
+            reporter = asyncio.create_task(
+                poll_job_reports(get_store(), channel, make_remote_control_client, post_message)
+            )
+    try:
+        yield
+    finally:
+        if reporter is not None:
+            reporter.cancel()
+            with suppress(asyncio.CancelledError):
+                await reporter
+        store = getattr(app.state, "store", None)
+        if store is not None:
+            store.close()
+            del app.state.store
 
 
 app = FastAPI(title="Swayz AI Bridge", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -41,6 +57,23 @@ def get_store() -> Store:
         store = Store(os.environ.get("BRIDGE_DB_PATH", "bridge.sqlite3"))
         app.state.store = store
     return store
+
+
+def completion_reporting_enabled() -> bool:
+    return all(os.environ.get(name) == "1" for name in (
+        "SWAYZ_SLACK_COMPLETION_REPORTS_ENABLED",
+        "SWAYZ_CONTROL_ROUTING_ENABLED",
+        "SWAYZ_REMOTE_CONTROL_ENABLED",
+    ))
+
+
+def make_remote_control_client():
+    key_file = Path(require_env("SWAYZ_CONTROL_AUTH_KEY_FILE"))
+    if key_file.is_symlink() or not key_file.is_file():
+        raise ValueError("Invalid worker key file")
+    return RemoteControlClient(
+        key=key_file.read_bytes(), ca_file=require_env("SWAYZ_CONTROL_CA_FILE")
+    )
 
 
 def require_env(name: str) -> str:
@@ -84,21 +117,29 @@ async def generate(provider: str, prompt: str) -> str:
         return "".join(part["text"] for part in response.json()["content"] if part["type"] == "text")
 
 
-async def post_message(channel: str, thread_ts: str, text: str) -> None:
+async def post_message(channel: str, thread_ts: str, text: str, *, plain_text: bool = False) -> bool:
+    if plain_text and len(text) > MAX_REPLY_CHARS:
+        raise ValueError("Review patch exceeds the Slack reply limit")
+    payload = {"channel": channel, "thread_ts": thread_ts, "text": text[:MAX_REPLY_CHARS]}
+    if plain_text:
+        payload.update(mrkdwn=False, parse="none", unfurl_links=False, unfurl_media=False)
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
                 "https://slack.com/api/chat.postMessage",
                 headers={"Authorization": "Bearer " + require_env("SLACK_BOT_TOKEN")},
-                json={"channel": channel, "thread_ts": thread_ts, "text": text[:MAX_REPLY_CHARS]},
+                json=payload,
             )
             response.raise_for_status()
             result = response.json()
             if not result.get("ok"):
                 error_code = str(result.get("error", "unknown"))
                 logger.error("slack rejected message error=%s", error_code[:64])
+                return False
+            return True
     except Exception as exc:
         logger.error("slack post failed error=%s", describe_error(exc))
+        return False
 
 
 async def process_message(channel: str, thread_ts: str, provider: str, prompt: str) -> None:
@@ -113,19 +154,11 @@ async def process_message(channel: str, thread_ts: str, provider: str, prompt: s
 async def process_worker_control(payload, settings, store, now, validated_action):
     """Execute after Slack acknowledgement; do not block its HTTP response."""
     try:
-        key_path = os.environ.get("SWAYZ_CONTROL_AUTH_KEY_FILE", "")
-        ca_path = os.environ.get("SWAYZ_CONTROL_CA_FILE", "")
-        if not key_path or not ca_path:
-            raise ValueError("Worker control credentials not configured")
-        from pathlib import Path
-        key_file = Path(key_path)
-        if key_file.is_symlink() or not key_file.is_file():
-            raise ValueError("Invalid worker key file")
-        client = RemoteControlClient(key=key_file.read_bytes(), ca_file=ca_path)
+        client = make_remote_control_client()
         action = await asyncio.to_thread(dispatch_bridge_control, payload, settings, store, now,
                                          remote_client=client, validated_action=validated_action)
     except Exception as exc:
-        logger.error("worker control background failure error=%s", describe_error(exc))
+        logger.exception("worker control background failure error=%s", describe_error(exc))
         action = Reply(validated_action.channel, validated_action.thread_ts,
                        "Swayz control unavailable; action NOT confirmed.")
     if isinstance(action, Reply):
@@ -159,6 +192,13 @@ async def slack_events(request: Request, background_tasks: BackgroundTasks):
             if isinstance(event, dict) and isinstance(event.get("text"), str) and event["text"].strip().lower().startswith("swayz "):
                 validated = dispatch_bridge_control(payload, settings, store, now)
                 if isinstance(validated, Reply):
+                    operation = event["text"].split()[1].lower()
+                    if (completion_reporting_enabled()
+                            and (operation == "stage" or (operation == "approve"
+                                 and os.environ.get("SWAYZ_SLACK_APPROVAL_INTAKE_ENABLED") == "1")
+                                 or (operation == "run"
+                                 and os.environ.get("SWAYZ_SLACK_DEVELOPMENT_INTAKE_ENABLED") == "1"))):
+                        register_slack_job(store, validated.channel, event["ts"], validated.thread_ts)
                     background_tasks.add_task(process_worker_control, payload, settings, store, now, validated)
                 return {"ok": True}
         control_action = dispatch_bridge_control(payload, settings, store, now)

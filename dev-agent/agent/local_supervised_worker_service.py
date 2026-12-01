@@ -80,7 +80,7 @@ def run_local_supervised_worker(
 
 
 def run_operator_supervised_worker(
-    *, job_id: str, journal_path: str, server_control_db: str,
+    *, job_id: str, journal_path: str, server_control_db: str, scoped=False,
     **validation,
 ) -> SupervisedWorkerOutcome:
     """Explicit local operator path; no listener, scheduler, or API endpoint.
@@ -101,15 +101,22 @@ def run_operator_supervised_worker(
         raise PermissionError("Execution implementation is server-owned")
     # Reject an engaged or missing stop before expensive verification.
     guard = PersistentStopGuard(server_control_db)
-    guard.require_running()
+    if scoped and (validation.get("provider") != "none" or validation.get("request_id") is not None):
+        raise PermissionError("Scoped requests must be offline")
+
+    def require_running():
+        guard.require_running(job_id=job_id, manifest=validation.get("expected_manifest") if scoped else None,
+                              scoped_only=scoped)
+
+    require_running()
     plan = validate_reserved_signed_worker_plan(
         job_id=job_id, control_db=server_control_db,
-        journal_db=journal_path, **validation)
+        journal_db=journal_path, scoped=scoped, **validation)
     if plan.lifecycle.executes or plan.lifecycle.name != "swayz-test-" + job_id:
         raise PermissionError("Invalid worker lifecycle")
     # This constructor re-derives the fixed Docker command and rejects
     # unmounted, writable, or unexpected command plans.
-    transport = FixedDockerTransport(plan.lifecycle, require_running=guard.require_running)
+    transport = FixedDockerTransport(plan.lifecycle, require_running=require_running, monitor_stop=scoped)
     journal = WorkerJournal(journal_path)
     try:
         if journal.status(job_id) != ("admitted", None, ""):
@@ -119,7 +126,7 @@ def run_operator_supervised_worker(
         try:
             result = run_supervised_lifecycle(
                 plan.lifecycle, transport=transport,
-                daemon_probe=transport.daemon_healthy)
+                daemon_probe=transport.daemon_healthy, require_tests=scoped)
         except BaseException:
             journal.transition(job_id, "running", "blocked",
                                excerpt="Supervised execution interrupted")
