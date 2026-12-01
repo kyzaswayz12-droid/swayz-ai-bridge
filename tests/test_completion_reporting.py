@@ -9,6 +9,17 @@ from app.core import Store
 
 
 class CompletionReportingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unknown_worker_detail_stays_out_of_slack(self):
+        for detail in ({"stage": "grant", "code": "<@U1>"}, {"stage": "private text", "code": "timeout"}):
+            with self.subTest(detail=detail):
+                store = Store()
+                self.addCleanup(store.close)
+                job = register_slack_job(store, "C1", "123.2", "123.1")
+                client, post = Mock(), AsyncMock(return_value=True)
+                client.request.return_value = {"state": "provider_dispatch_failed", "failure_detail": detail}
+                await report_due_jobs(store, "C1", client, post, 1000)
+                post.assert_awaited_once_with("C1", "123.1", f"Job {job}: GPT–Claude provider run failed.")
+
     async def test_passed_development_job_posts_the_full_patch_in_the_original_thread(self):
         store = Store()
         self.addCleanup(store.close)
