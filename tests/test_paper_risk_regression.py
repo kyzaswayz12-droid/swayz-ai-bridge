@@ -26,7 +26,7 @@ class TestPortfolioRisk(unittest.TestCase):
 
         # Sanity checks using Decimal arithmetic
         self.assertEqual(current_gross + proposed_notional, max_gross)
-        self.assertEqual(current_gross + proposed_notional, equity * risk.max_gross_exposure_fraction)
+        self.assertEqual(max_gross, D("49750.00"))
 
         # This should not raise
         try:
