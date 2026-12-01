@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timedelta
+from decimal import Decimal
 from statistics import median
 
 from .forward_btc import mid, walk
@@ -503,6 +504,30 @@ def price_study(db, row, plan):
     }
 
 
+def unpriced_premium_legs(db, row, plan):
+    """Describe the four endpoint checks used to settle the venue-premium study."""
+    failed = []
+    for venue in VENUES:
+        for phase, at, side in (("entry", row["entry"], "asks"), ("exit", row["due"], "bids")):
+            leg = {"venue": venue, "phase": phase, "at": at, "side": side}
+            mark = db.execute("SELECT book FROM marks WHERE at=? AND venue=?", (at, venue)).fetchone()
+            if mark is None:
+                cause = db.execute(
+                    "SELECT reason FROM unavailable WHERE at=? AND venue=?", (at, venue)
+                ).fetchone()
+                leg["reason"] = "missing_mark"
+                if cause:
+                    leg["capture_reason"] = cause[0]
+            else:
+                book = json.loads(mark[0])
+                if walk(book, side, plan["quantity"]) is not None:
+                    continue
+                leg["reason"] = "insufficient_visible_depth"
+                leg["visible_btc"] = str(sum((Decimal(q) for _, q in book[side]), Decimal(0)))
+            failed.append(leg)
+    return failed
+
+
 def settle(db, now):
     from .forward_ledger import resolve
 
@@ -512,16 +537,15 @@ def settle(db, now):
         (now,),
     ).fetchall()
     for row in rows:
-        result = price_study(db, row, json.loads(row["plan"]))
+        plan = json.loads(row["plan"])
+        result = price_study(db, row, plan)
         if result is None:
             if now >= row["due"] + 7200:
-                resolve(
-                    db,
-                    row,
-                    now,
-                    "incomplete",
-                    {"reason": "missing_covered_books_signed_flow_or_depth"},
-                )
+                detail = {"reason": "missing_covered_books_signed_flow_or_depth"}
+                if row["sid"] == 55:
+                    detail["requested_btc"] = plan["quantity"]
+                    detail["unpriced_legs"] = unpriced_premium_legs(db, row, plan)
+                resolve(db, row, now, "incomplete", detail)
         elif row["sid"] == 30:
             resolve(db, row, now, "activity", result)
         else:
