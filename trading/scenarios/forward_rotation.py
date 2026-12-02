@@ -95,6 +95,25 @@ def rebalance(positions, weights, books, fees=FEES):
     return result, "filled"
 
 
+def selection(positions, books, forecasts, universe, fees):
+    """Existing rotation rule and its estimated net advantage over keeping the holding."""
+    held, = positions
+    scores = {"cash": 0.0, **{s: forecasts[s] for s in universe if s in forecasts}}
+    if held != "cash" and (held not in scores or held not in books):
+        return held, "held_quote_or_forecast_unavailable", 0.0
+    if len(scores) == 1:
+        return held, "warming_up", 0.0
+    for target in scores:
+        if target != held:
+            for leg in (held, target):
+                if leg != "cash":
+                    bid, ask = books[leg][:2]
+                    scores[target] -= fees[leg] + (ask-bid)/(ask+bid)
+    highest = max(scores.values())
+    chosen = held if scores[held] == highest else max(scores, key=scores.get)
+    return chosen, "highest_expected_return_after_switch_costs", highest - scores[held]
+
+
 def tick(db, now, raw, missing, *, equities=FUNDS, fees=FEES):
     slot = now // HOUR
     books = {s: q for s, q in raw.items() if 0 <= now - q[4] <= 120}
@@ -145,26 +164,8 @@ def tick(db, now, raw, missing, *, equities=FUNDS, fees=FEES):
             if name.endswith("_hold"):
                 next_target = {s: 1 / len(universe) for s in universe}
             else:
-                held, = pos
-                scores = {"cash": 0.0}
-                for s in universe:
-                    if s in forecasts:
-                        scores[s] = forecasts[s]
-                if held != "cash" and (held not in scores or before is None):
-                    chosen = held
-                else:
-                    for s in scores:
-                        if s != held:
-                            for leg in (held, s):
-                                if leg != "cash":
-                                    bid, ask = books[leg][:2]
-                                    scores[s] -= fees[leg] + (ask-bid)/(ask+bid)
-                    chosen = held if scores[held] == max(scores.values()) else max(scores, key=scores.get)
+                chosen, reason, _ = selection(pos, books, forecasts, universe, fees)
                 next_target = {chosen: 1.0}
-                reason = ("held_quote_or_forecast_unavailable" if held != "cash" and
-                          (held not in forecasts or before is None) else
-                          "warming_up" if not any(s in forecasts for s in universe) else
-                          "highest_expected_return_after_switch_costs")
             accounts[name] = {"positions": pos, "next_target": next_target, "fill": status,
                               "equity_bid_usd": value(pos, books), "pre_fill_positions": original,
                               "decision_reason": reason, "last_fill_vs_holding_usd": effect}

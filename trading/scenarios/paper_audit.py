@@ -7,7 +7,7 @@ from collections import defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 
-from . import continuous
+from . import continuous, input_audit, rotation_duel, trade_lessons
 from .common import catalog
 from .forward_btc import GRACE, walk
 from .forward_ledger import encode, distinct_windows
@@ -43,6 +43,11 @@ def setup(db):
     """)
 
 
+    trade_lessons.setup(db)
+    input_audit.setup(db)
+    rotation_duel.setup(db)
+
+
 def arm(db, now):
     db.execute("INSERT OR IGNORE INTO settings VALUES('armed',?)", (now,))
     return db.execute("SELECT value FROM settings WHERE key='armed'").fetchone()[0]
@@ -67,6 +72,7 @@ def enroll(src, db, now, armed):
         ctx = dict(spread_bps=spread, regime=plan.get("match_regime"), trigger=f.get("trigger"),
                    arm=plan.get("arm"), candidate=r["candidate"], prediction=pred.get("candidate"),
                    signal=plan.get("actions"), original_event=r["event"])
+        ctx["issued_forecasts"] = trade_lessons.decision_forecasts(r)
         ctx["confirmed"] = f.get("confirmed")
         # Only use exact books the original paper adapter used to issue this decision.
         used = plan.get("input_clocks", {}).get("book_and_print_close")
@@ -87,10 +93,12 @@ def enroll(src, db, now, armed):
                             (r["scope"], r["issued"])).fetchone()
         if fitted:
             model = json.loads(fitted["artifact"])
+            ctx["action_downside_bps"] = model.get("downside")
             ctx.update(forecast_at=fitted["born"], forecast=model["actions"],
                        external_forecast=model["by_trigger"].get(str(ctx["trigger"])))
         db.execute("INSERT INTO trials VALUES(?,?,?,?,?,?,?,?,?,?,NULL)",
                    (cursor,r["sid"],r["scope"],r["issued"],r["entry"],r["due"],venue,q,fee,encode(ctx)))
+        db.execute("INSERT INTO trade_lessons(seq) VALUES(?)", (cursor,))
         for action, at, side in (("enter",r["entry"],"asks"),("delay",r["entry"]+300,"asks"),("exit",r["due"],"bids")):
             state = "delay_after_exit" if action == "delay" and at >= r["due"] else None
             db.execute("INSERT INTO legs VALUES(?,?,?,?,?,NULL)", (cursor,action,at,side,state))
@@ -185,8 +193,13 @@ def run(now):
         setup(db)
         with db:
             armed = arm(db,now)
+            rotation_duel.register(db,now)
+            input_audit.inspect_failures(src,db,now)
+            stage_inputs = input_audit.summary(db)
+            block_preview = input_audit.preview(src,db,now)
             enroll(src,db,now,armed)
             score(src,db,now)
+            trade_lessons.settle(src,db,now)
             previous = db.execute("SELECT value FROM settings WHERE key='fit_day'").fetchone()
             if previous is None or previous[0] < now//86400:
                 train_shadows(db,now)
@@ -194,11 +207,14 @@ def run(now):
         try:
             with closing(readonly(ROTATION)) as rotation, db:
                 switches(db,rotation,armed)
+                duel = rotation_duel.observe(db,rotation,now)
         except sqlite3.OperationalError as exc:
             rotation_status = str(exc)
+            duel = dict(state="rotation ledger unavailable")
         else:
             rotation_status = "available"
         catalog_rows = coverage(src, now)
+        lessons = trade_lessons.summary(src,db,now)
         src.commit()  # Release the live ledger snapshot before summarizing the separate audit.
         leaders = sorted(((r,s) for r in catalog_rows for s in r["scopes"]),
                          key=lambda pair:rank(pair[1]),reverse=True)
@@ -208,7 +224,7 @@ def run(now):
                 top.append(dict(id=r["id"],name=r["name"],**s))
             if len(top)==5:
                 break
-        report = dict(at=now, armed=armed, catalogue=catalog_rows, leaders=top,
+        report = dict(at=now, stage_inputs=stage_inputs, block_preview=block_preview, duel=duel, lessons=lessons, armed=armed, catalogue=catalog_rows, leaders=top,
                       shadow_models=db.execute("SELECT count(*) FROM shadow").fetchone()[0], rotation=rotation_status, switches=db.execute("SELECT count(*) FROM switches").fetchone()[0],
                       trials=db.execute("SELECT count(*) FROM trials").fetchone()[0])
         switch_scores = [json.loads(row[0]) for row in db.execute("SELECT result FROM switches")]
@@ -240,15 +256,18 @@ def train_shadows(db, now):
         if last and sum(json.loads(r["result"])["learned_at"]>last[0] for r in rows)<policy["min_new_for_refit"]:
             continue
         totals = dict(enter=0.,delay=0.,cash=0.)
+        downside = dict.fromkeys(totals,0.)
         triggered = defaultdict(list)
         for r in rows:
             gains = json.loads(r["result"])["net_bps"]
             for action in totals:
                 totals[action] += gains[action]
+                downside[action] += max(0.,-gains[action])
             signal = json.loads(r["context"])["trigger"]
             if signal is not None:
                 triggered[str(signal)].append(gains["enter"])
         artifact = dict(actions={k:v/len(rows) for k,v in totals.items()},
+                        downside={k:v/len(rows) for k,v in downside.items()},
                         by_trigger={k:sum(v)/len(v) for k,v in triggered.items()})
         db.execute("INSERT INTO shadow VALUES(?,?,?,?)",(scope,now,len(rows),encode(artifact)))
 
@@ -299,6 +318,14 @@ def performance(db):
                 bucket = stats["confidence"].setdefault(band,[0,0.])
                 bucket[0] += 1
                 bucket[1] += gain
+                if c.get("action_downside_bps") is not None:
+                    scores = stats.setdefault("forecast_accuracy", {}).setdefault(band,
+                        dict(n=0,predicted_edge_sum=0.,realized_edge_sum=0.,predicted_downside_sum=0.,realized_downside_sum=0.))
+                    scores["n"] += 1
+                    scores["predicted_edge_sum"] += forecast["enter"]
+                    scores["realized_edge_sum"] += gain
+                    scores["predicted_downside_sum"] += c["action_downside_bps"]["enter"]
+                    scores["realized_downside_sum"] += max(0.,-gain)
                 if c.get("external_forecast") is not None:
                     stats["external_pairs"] += 1
                     stats["btc_only_absolute_error"] += abs(forecast["enter"]-gain)

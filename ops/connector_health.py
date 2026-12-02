@@ -68,12 +68,72 @@ def connector_lines(root=STATE):
     return result
 
 
+def trade_lesson_lines(lessons):
+    lines = [f"Trade lessons: {lessons['recorded']} settled comparisons; {lessons['cost_reversed']} immediate entries lost after a positive midpoint move."]
+    reasons = sorted(lessons["incomplete_reasons"].items(), key=lambda item:-item[1])
+    if reasons:
+        lines.append("Main learner incomplete outcomes (largest groups): " +
+                     ", ".join(f"{reason} {count}" for reason,count in reasons[:3]))
+    latest = lessons["latest"]
+    if not latest:
+        return lines
+    trade = latest["actions"]["enter"]
+    lines.append(f"Latest lesson #{latest['sid']} {latest['size']} BTC at {latest['venue']}, {utc(latest['entry'])}. Entry {trade['evidence']['entry']}, exit {trade['evidence']['exit']}.")
+    if "attribution_bps" in trade:
+        costs = trade["attribution_bps"]
+        lines.append(f"Basis points: market {costs['midpoint_move']:+.2f}, spread cost {costs['spread_cost']:.2f}, size cost {costs['size_cost']:.2f}, fee cost {costs['fee_cost']:.2f}, net {trade['net_bps']:+.2f}.")
+    path = trade.get("observed_path", {})
+    if path.get("priced_minutes"):
+        lines.append(f"Observed minute exits: best {path['best']['net_bps']:+.2f} bp, worst {path['worst']['net_bps']:+.2f} bp; priced {path['priced_minutes']}/{path['expected_minutes']}.")
+    forecasts = latest["forecasts"]
+    if forecasts:
+        for role, pred in forecasts.items():
+            lines.append(f"{role} at issue: expected advantage {pred['advantage_bps']:+.2f} bp, downside {pred['downside_bps']:.2f} bp against its registered target.")
+    else:
+        lines.append("Scenario forecast at issue: no fitted model.")
+    return lines
+
+
+def research_lines(data):
+    lines = []
+    if "stage_inputs" in data:
+        diagnostics = data["stage_inputs"]
+        counts = diagnostics["outcomes"]
+        lines.append("Stage failures by outcome: " + (", ".join(f"{k} {n}" for k,n in sorted(counts.items())) or "none"))
+        r = diagnostics["latest"]
+        if r:
+            lines.append(f"Stage #{r['sid']} decision {r['seq']} | {r['venue']} {utc(r['at'])} | {r['input']} {r['cause']} ({r['origin']})")
+        preview = data["block_preview"]
+        lines.append(f"Monthly screen preview at {utc(preview['as_of'])}: 14-day blocks exclude {preview['excluded']} otherwise matchable signal windows; {preview['retained']} retained across specifications.")
+    duel = data.get("duel")
+    if duel:
+        lines.append("Hourly paper comparison: " + duel["state"])
+        if "existing" in duel:
+            for name in ("existing", "cautious"):
+                arm = duel[name]
+                net = "unpriced" if arm["net"] is None else f"${arm['net']:+.2f}"
+                lines.append(f"{name}: net {net} | fees ${arm['fees']:.2f} | worst marked drawdown {arm['max_drawdown_pct']:.2f}% | {arm['fills']} fills, {arm['unmarked']} unpriced marks")
+            first = duel.get("first_pair")
+            if first:
+                labels = " / ".join(first[k]["target"] for k in ("existing","cautious"))
+                stage = "valuation recorded" if "valuation" in first else "fill recorded" if "fill" in first else "awaiting fill"
+                if "valuation" in first and (None in first["valuation"].values() or "unavailable" in first["valuation"]):
+                    stage = "valuation unavailable"
+                lines.append(f"First joint-market choice {utc(first['observed_at'])}: existing / cautious {labels}, {stage}.")
+            skips = duel["skips"]
+            lines.append(f"{duel['paired_marks']} paired hours, {duel['missed_slots']} missed, {duel['joint_market_forecasts']} hours with both market groups eligible. Skipped switches: {skips['missed_winners']} winners, {skips['avoided_losses']} losers, {skips['ties']} flat, {skips['unpriced']} unpriced.")
+    return lines
+
+
 def evidence_lines(path=STATE / "swayz-paper-evidence/coverage.json"):
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         return ["Training coverage: awaiting evidence report"]
     lines = [f"Training coverage at {utc(data['at'])} | {len(data['catalogue'])} named scenarios | {data['trials']} paper comparisons | {data['shadow_models']} comparison model versions"]
+    lines.extend(research_lines(data))
+    if "lessons" in data:
+        lines.extend(trade_lesson_lines(data["lessons"]))
     for r in data["leaders"]:
         screen = "passed" if r["monthly_screen"] else "pending"
         lines.append(f"#{r['id']} {r['name']}: {r['windows']}/120 windows, {r['dates']}/28 dates, monthly screen {screen}")
