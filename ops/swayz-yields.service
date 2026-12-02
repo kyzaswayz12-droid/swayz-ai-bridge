@@ -1,0 +1,16 @@
+[Unit]
+Description=Swayz Treasury yield observations
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=swayz-yields
+WorkingDirectory=/opt/swayz/cross-bars
+ExecStart=/usr/bin/python3 -B -m trading.scenarios.yield_observer
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+TimeoutStartSec=90

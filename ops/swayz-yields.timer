@@ -1,0 +1,10 @@
+[Unit]
+Description=Observe Treasury yield publications
+
+[Timer]
+OnCalendar=*-*-* 03,15,23:15:00 UTC
+Persistent=yes
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

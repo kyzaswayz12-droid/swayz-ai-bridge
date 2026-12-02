@@ -1,0 +1,10 @@
+[Unit]
+Description=Observe expanded paper portfolio hourly
+
+[Timer]
+OnCalendar=*-*-* *:04:00 UTC
+Persistent=yes
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
