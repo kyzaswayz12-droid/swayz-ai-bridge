@@ -16,6 +16,9 @@ from .session_calendar import NY, session
 PAIRS = {"BTC": "XBTUSD", "ETH": "ETHUSD", "EUR": "EURUSD", "GBP": "GBPUSD"}
 FUNDS = ("QQQ", "SPY", "GLD", "SLV", "USO", "IEF")
 FEES = {**dict.fromkeys(PAIRS, .008), **dict.fromkeys(FUNDS, .001)}
+EXPANDED_PAIRS = {**PAIRS, "SOL": "SOLUSD", "XRP": "XRPUSD", "AUD": "AUDUSD"}
+EXPANDED_EQUITIES = FUNDS + ("AAPL", "MSFT", "NVDA", "XLF", "XLE", "SMH")
+EXPANDED_FEES = {**dict.fromkeys(EXPANDED_PAIRS, .008), **dict.fromkeys(EXPANDED_EQUITIES, .001)}
 CAPITAL = 1000.0
 HOUR = 3600
 
@@ -32,9 +35,9 @@ def quote(bid, ask, bidsize, asksize, at):
     return values
 
 
-def capture():
+def capture(pairs=PAIRS, equities=FUNDS):
     books, missing = {}, {}
-    for symbol, pair in PAIRS.items():
+    for symbol, pair in pairs.items():
         try:
             data = fetch("https://api.kraken.com/0/public/Depth?count=1&pair=" + pair)
             if data["error"]:
@@ -48,9 +51,9 @@ def capture():
     if key and secret:
         try:
             data = fetch("https://data.alpaca.markets/v2/stocks/quotes/latest?feed=iex&symbols=" +
-                         ",".join(FUNDS), {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret})
+                         ",".join(equities), {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret})
             for symbol, q in data["quotes"].items():
-                if symbol in FUNDS:
+                if symbol in equities:
                     books[symbol] = quote(q["bp"], q["ap"], q["bs"], q["as"],
                                           datetime.fromisoformat(q["t"].replace("Z", "+00:00")).timestamp())
         except (URLError, OSError, ValueError, KeyError) as exc:
@@ -66,7 +69,7 @@ def value(positions, books):
     return sum(q if s == "cash" else q * books[s][0] for s, q in positions.items())
 
 
-def rebalance(positions, weights, books):
+def rebalance(positions, weights, books, fees=FEES):
     """Hold atomically if either leg exceeds the displayed top-of-book size."""
     if value(positions, books) is None:
         return positions, "held_market_unavailable"
@@ -76,7 +79,7 @@ def rebalance(positions, weights, books):
             bid, _, size, _, _ = books[symbol]
             if units > size:
                 return positions, "insufficient_bid_size"
-            cash += units * bid * (1 - FEES[symbol])
+            cash += units * bid * (1 - fees[symbol])
     result = {}
     for symbol, weight in weights.items():
         if symbol == "cash":
@@ -85,19 +88,19 @@ def rebalance(positions, weights, books):
             if symbol not in books:
                 return positions, "target_unavailable"
             _, ask, _, size, _ = books[symbol]
-            units = cash * weight / (ask * (1 + FEES[symbol]))
+            units = cash * weight / (ask * (1 + fees[symbol]))
             if units > size:
                 return positions, "insufficient_ask_size"
             result[symbol] = units
     return result, "filled"
 
 
-def tick(db, now, raw, missing):
+def tick(db, now, raw, missing, *, equities=FUNDS, fees=FEES):
     slot = now // HOUR
     books = {s: q for s, q in raw.items() if 0 <= now - q[4] <= 120}
     missing = {**missing, **{s: "stale_or_future" for s in raw.keys() - books.keys()}}
     hours = session(datetime.fromtimestamp(now, NY).date())
-    for symbol in FUNDS:
+    for symbol in equities:
         if symbol in books and not (hours and hours[1] <= books[symbol][4] <= now < hours[2]):
             del books[symbol]
             missing[symbol] = "outside_regular_session"
@@ -126,7 +129,7 @@ def tick(db, now, raw, missing):
                 if n >= 30:
                     forecasts[s] = total / n
         accounts = {}
-        for name, universe in (("crypto", ("BTC", "ETH")), ("all", tuple(FEES)),
+        for name, universe in (("crypto", ("BTC", "ETH")), ("all", tuple(fees)),
                                ("BTC_hold", ("BTC",)), ("BTC_ETH_hold", ("BTC", "ETH"))):
             prior = prev.get("accounts", {}).get(name, {})
             pos = prior.get("positions", {"cash": CAPITAL})
@@ -138,7 +141,7 @@ def tick(db, now, raw, missing):
             target = prior.get("next_target", {})
             reason = "fixed_benchmark"
             if target and adjacent and set(target) != set(pos):
-                pos, status = rebalance(pos, target, books)
+                pos, status = rebalance(pos, target, books, fees)
             if name.endswith("_hold"):
                 next_target = {s: 1 / len(universe) for s in universe}
             else:
@@ -155,7 +158,7 @@ def tick(db, now, raw, missing):
                             for leg in (held, s):
                                 if leg != "cash":
                                     bid, ask = books[leg][:2]
-                                    scores[s] -= FEES[leg] + (ask-bid)/(ask+bid)
+                                    scores[s] -= fees[leg] + (ask-bid)/(ask+bid)
                     chosen = held if scores[held] == max(scores.values()) else max(scores, key=scores.get)
                 next_target = {chosen: 1.0}
                 reason = ("held_quote_or_forecast_unavailable" if held != "cash" and
@@ -174,10 +177,12 @@ def tick(db, now, raw, missing):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("database", type=Path)
+    p.add_argument("--expanded", action="store_true", help="Use the broader paper research universe")
     args = p.parse_args()
-    books, missing = capture()
+    pairs, equities, fees = (EXPANDED_PAIRS, EXPANDED_EQUITIES, EXPANDED_FEES) if args.expanded else (PAIRS, FUNDS, FEES)
+    books, missing = capture(pairs, equities)
     with sqlite3.connect(args.database, timeout=30) as db:
-        print(json.dumps(tick(db, int(time.time()), books, missing)))
+        print(json.dumps(tick(db, int(time.time()), books, missing, equities=equities, fees=fees)))
 
 
 if __name__ == "__main__":

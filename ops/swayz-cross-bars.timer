@@ -1,0 +1,10 @@
+[Unit]
+Description=Supply completed hours before the learner decision deadline
+
+[Timer]
+OnCalendar=*-*-* *:01,06,11:00 UTC
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

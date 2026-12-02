@@ -254,6 +254,30 @@ class ForwardLoopTest(unittest.TestCase):
         self.assertEqual(self.tick(close + 65)["scenarios"][61]["decisions"], 1)
         self.assertEqual(self.tick(close + 80)["scenarios"][66]["decisions"], 0)
 
+    def test_collector_files_reach_both_paper_studies(self):
+        from trading.scenarios.cross_bar_collector import publish, record
+
+        close = START + 8 * 3600
+        self.pair("coinbase", close - 3780, 6)
+        self.tick(close - 3400)
+        self.pair("coinbase", close - 120, 8)
+        for i in range(7):
+            row = record("ETH-USD.hourly", close-i*3600, (100, 104, 99, 103), 10, "fixture")
+            publish(row, close+60, self.root, self.inbox)
+            publish(row, close+120, self.root, self.inbox)
+        publish(record("QQQ.hourly", close, (100, 102, 99, 101), 20, "fixture"),
+                close+60, self.root, self.inbox)
+        self.assertEqual(len(list(self.inbox.glob("*.json"))), 8)
+        status = self.tick(close+65)
+        for sid in (61, 66):
+            self.assertEqual(status["scenarios"][sid]["decisions"], 1)
+        self.pair("coinbase", close+3600, 7)
+        self.tick(close+4020)
+        for sid in (61, 66):
+            self.assertEqual(self.db.execute(
+                "SELECT status FROM outcomes JOIN decisions USING(seq) WHERE sid=?", (sid,)
+            ).fetchone()[0], "complete")
+
     def test_all_catalog_ids_join_from_scoped_feed_facts(self):
         from trading.scenarios.evidence import CONDITIONS
 
