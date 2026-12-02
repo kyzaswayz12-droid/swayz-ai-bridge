@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the paper learner every five minutes
+
+[Timer]
+OnCalendar=*-*-* *:04/5:00 UTC
+Persistent=yes
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

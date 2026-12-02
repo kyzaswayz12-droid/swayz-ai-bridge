@@ -47,6 +47,17 @@ def database(path):
     CREATE TABLE IF NOT EXISTS print_minutes(
         venue TEXT, at INTEGER, prints INTEGER, notional REAL, square_size REAL, bands TEXT,
         PRIMARY KEY(venue,at));
+    CREATE TABLE IF NOT EXISTS signed_flow(
+        venue TEXT, at INTEGER, buy REAL, sell REAL, buy_high REAL, sell_low REAL, largest_buy REAL, buy_high_qty REAL, sell_low_qty REAL,
+        PRIMARY KEY(venue,at));
+    CREATE TABLE IF NOT EXISTS match_regimes(at INTEGER PRIMARY KEY,known INTEGER,up INTEGER,volatile INTEGER);
+    CREATE TABLE IF NOT EXISTS adoption_months(cutoff INTEGER PRIMARY KEY,sealed INTEGER,family_count INTEGER,policy_hash TEXT);
+    CREATE TABLE IF NOT EXISTS adoption_family(cutoff INTEGER, scope TEXT, report TEXT, PRIMARY KEY(cutoff,scope));
+    CREATE TABLE IF NOT EXISTS adoption_attempts(scope TEXT,quarter TEXT,cutoff INTEGER,model TEXT,PRIMARY KEY(scope,quarter));
+    CREATE TABLE IF NOT EXISTS burned_windows(scope TEXT,seq INTEGER,entry_at INTEGER,exit_at INTEGER,PRIMARY KEY(scope,seq));
+    CREATE INDEX IF NOT EXISTS burned_scope_clock ON burned_windows(scope,exit_at);
+    CREATE TABLE IF NOT EXISTS monthly_screen(
+        month TEXT, scope TEXT, report TEXT, PRIMARY KEY(month,scope));
     CREATE TABLE IF NOT EXISTS messages(name TEXT PRIMARY KEY, status TEXT, reason TEXT);
     CREATE TABLE IF NOT EXISTS bars(topic TEXT, at INTEGER, received INTEGER, data TEXT,
                                     PRIMARY KEY(topic,at));
@@ -88,10 +99,24 @@ def predict(model, features):
 def decide(db, *, sid, scope, event, now, entry, due, features, plan):
     if (
         not now < entry < due
+        or plan.get("known_at", now) > now
         or not features
         or not all(number(x) for x in features.values())
     ):
         raise ValueError("Invalid prospective decision clock or features")
+    if plan.get("source") in ("capture", "stage") or (
+        len(scope) > 1 and scope[0] == "connector" and scope[1] == "BTC/USD"
+    ):
+        regime = db.execute(
+            "SELECT * FROM match_regimes WHERE at=? AND known<=?",
+            (now // 3600 * 3600, now),
+        ).fetchone()
+        if regime:
+            plan = dict(
+                plan,
+                match_regime=[regime["up"], regime["volatile"]],
+                regime_known=regime["known"],
+            )
     scope = encode([sid, *scope, sorted(features)])
     if db.execute(
         "SELECT 1 FROM decisions WHERE scope=? AND event=?", (scope, event)
@@ -276,14 +301,22 @@ def record_examples(db, model, phase, rows):
     )
 
 
-def train(db, now):
+def train(db, now, *, eligible=None, legacy=False):
+    if not legacy and eligible is None:
+        from .adoption import scheduled
+
+        return scheduled(db, now)
     actions = []
     for (scope,) in db.execute("SELECT DISTINCT scope FROM decisions").fetchall():
+        if eligible is not None and scope not in eligible:
+            continue
         query = """SELECT d.*,o.policy,o.control,o.learned_at FROM decisions d JOIN outcomes o USING(seq)
                    WHERE scope=? AND o.status='complete' AND o.learned_at<=?"""
         candidate = db.execute(
             "SELECT * FROM models WHERE scope=? AND status='candidate'", (scope,)
         ).fetchone()
+        if candidate and not legacy:
+            continue
         if candidate:
             rows = list(
                 distinct_windows(
@@ -320,6 +353,14 @@ def train(db, now):
         )
         # Bound the refit while leaving the full decision and outcome journal intact.
         rows = rows[-4096:]
+        if not legacy:
+            from .monthly_screen import POLICY
+
+            if (
+                len({r["issued"] // DAY for r in rows})
+                < POLICY["training"]["min_utc_dates"]
+            ):
+                continue
         if not sufficient(rows, MIN_FIT):
             continue
         if latest:
@@ -344,6 +385,10 @@ def train(db, now):
             if fresh < MIN_NEW:
                 continue
         model = fit(rows)
+        if not legacy:
+            from .adoption import planning
+
+            model["preregistration"] = planning(rows)
         highwater = rows[-1]["issued"]
         key = hashlib.sha256(
             encode([scope, [r["seq"] for r in rows], model]).encode()
