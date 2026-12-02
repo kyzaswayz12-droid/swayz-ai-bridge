@@ -7,7 +7,7 @@ from collections import defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 
-from . import continuous, trade_lessons
+from . import continuous, input_audit, rotation_duel, trade_lessons
 from .common import catalog
 from .forward_btc import GRACE, walk
 from .forward_ledger import encode, distinct_windows
@@ -44,6 +44,8 @@ def setup(db):
 
 
     trade_lessons.setup(db)
+    input_audit.setup(db)
+    rotation_duel.setup(db)
 
 
 def arm(db, now):
@@ -191,6 +193,10 @@ def run(now):
         setup(db)
         with db:
             armed = arm(db,now)
+            rotation_duel.register(db,now)
+            input_audit.inspect_failures(src,db,now)
+            stage_inputs = input_audit.summary(db)
+            block_preview = input_audit.preview(src,db,now)
             enroll(src,db,now,armed)
             score(src,db,now)
             trade_lessons.settle(src,db,now)
@@ -201,8 +207,10 @@ def run(now):
         try:
             with closing(readonly(ROTATION)) as rotation, db:
                 switches(db,rotation,armed)
+                duel = rotation_duel.observe(db,rotation,now)
         except sqlite3.OperationalError as exc:
             rotation_status = str(exc)
+            duel = dict(state="rotation ledger unavailable")
         else:
             rotation_status = "available"
         catalog_rows = coverage(src, now)
@@ -216,7 +224,7 @@ def run(now):
                 top.append(dict(id=r["id"],name=r["name"],**s))
             if len(top)==5:
                 break
-        report = dict(at=now, lessons=lessons, armed=armed, catalogue=catalog_rows, leaders=top,
+        report = dict(at=now, stage_inputs=stage_inputs, block_preview=block_preview, duel=duel, lessons=lessons, armed=armed, catalogue=catalog_rows, leaders=top,
                       shadow_models=db.execute("SELECT count(*) FROM shadow").fetchone()[0], rotation=rotation_status, switches=db.execute("SELECT count(*) FROM switches").fetchone()[0],
                       trials=db.execute("SELECT count(*) FROM trials").fetchone()[0])
         switch_scores = [json.loads(row[0]) for row in db.execute("SELECT result FROM switches")]
