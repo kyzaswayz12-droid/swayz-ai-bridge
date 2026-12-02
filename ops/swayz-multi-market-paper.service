@@ -1,0 +1,17 @@
+[Unit]
+Description=Swayz hourly multi-market paper observation
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=swayz-multi-market-paper
+WorkingDirectory=/opt/swayz/multi-market-paper
+ExecStart=/usr/bin/python3 -B -m trading.scenarios.forward_rotation /var/lib/swayz-multi-market-paper/rotation.sqlite
+EnvironmentFile=-/etc/default/swayz-multi-market-paper
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+TimeoutStartSec=90
