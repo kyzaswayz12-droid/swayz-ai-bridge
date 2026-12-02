@@ -78,8 +78,7 @@ def gross_legs(row):
     return None
 
 
-def matched(rows, seed, *, candidate=False):
-    rng = np.random.default_rng(seed)
+def matching_groups(rows, *, candidate=False):
     groups = defaultdict(list)
     missing = set()
     end = 0
@@ -118,6 +117,25 @@ def matched(rows, seed, *, candidate=False):
         if candidate:
             arm_idx = int(json.loads(r["prediction"])["candidate"][0] <= 0)
         groups[key].append((r["seq"], week(r["issued"]), legs[arm_idx], arm))
+    return groups, missing
+
+
+def block_impact(groups, missing):
+    excluded = retained = 0
+    for key, group in groups.items():
+        signals = sum(row[3] == "signal" for row in group)
+        if len(group) - signals >= signals:
+            if key[0] in missing:
+                excluded += signals
+            else:
+                retained += signals
+    return dict(excluded=excluded, retained=retained, flagged_blocks=len(missing))
+
+
+def matched(rows, seed, *, candidate=False):
+    rng = np.random.default_rng(seed)
+    groups, missing = matching_groups(rows, candidate=candidate)
+    impact = block_impact(groups, missing)
     contributions = []
     days = set()
     actual = 0.0
@@ -158,6 +176,7 @@ def matched(rows, seed, *, candidate=False):
             "passed": False,
             "p": 1.0,
             "weeks": len(days),
+            "block_impact": impact,
             "signal_ids": membership,
             "used_ids": burn,
         }
@@ -192,6 +211,7 @@ def matched(rows, seed, *, candidate=False):
         "gross_excess_bps": total / len(membership),
         "p": float((1 + np.sum(null >= actual)) / (draws + 1)),
         "signal_ids": membership,
+        "block_impact": impact,
         "used_ids": burn,
     }
 

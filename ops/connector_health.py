@@ -94,12 +94,44 @@ def trade_lesson_lines(lessons):
     return lines
 
 
+def research_lines(data):
+    lines = []
+    if "stage_inputs" in data:
+        diagnostics = data["stage_inputs"]
+        counts = diagnostics["outcomes"]
+        lines.append("Stage failures by outcome: " + (", ".join(f"{k} {n}" for k,n in sorted(counts.items())) or "none"))
+        r = diagnostics["latest"]
+        if r:
+            lines.append(f"Stage #{r['sid']} decision {r['seq']} | {r['venue']} {utc(r['at'])} | {r['input']} {r['cause']} ({r['origin']})")
+        preview = data["block_preview"]
+        lines.append(f"Monthly screen preview at {utc(preview['as_of'])}: 14-day blocks exclude {preview['excluded']} otherwise matchable signal windows; {preview['retained']} retained across specifications.")
+    duel = data.get("duel")
+    if duel:
+        lines.append("Hourly paper comparison: " + duel["state"])
+        if "existing" in duel:
+            for name in ("existing", "cautious"):
+                arm = duel[name]
+                net = "unpriced" if arm["net"] is None else f"${arm['net']:+.2f}"
+                lines.append(f"{name}: net {net} | fees ${arm['fees']:.2f} | worst marked drawdown {arm['max_drawdown_pct']:.2f}% | {arm['fills']} fills, {arm['unmarked']} unpriced marks")
+            first = duel.get("first_pair")
+            if first:
+                labels = " / ".join(first[k]["target"] for k in ("existing","cautious"))
+                stage = "valuation recorded" if "valuation" in first else "fill recorded" if "fill" in first else "awaiting fill"
+                if "valuation" in first and (None in first["valuation"].values() or "unavailable" in first["valuation"]):
+                    stage = "valuation unavailable"
+                lines.append(f"First joint-market choice {utc(first['observed_at'])}: existing / cautious {labels}, {stage}.")
+            skips = duel["skips"]
+            lines.append(f"{duel['paired_marks']} paired hours, {duel['missed_slots']} missed, {duel['joint_market_forecasts']} hours with both market groups eligible. Skipped switches: {skips['missed_winners']} winners, {skips['avoided_losses']} losers, {skips['ties']} flat, {skips['unpriced']} unpriced.")
+    return lines
+
+
 def evidence_lines(path=STATE / "swayz-paper-evidence/coverage.json"):
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         return ["Training coverage: awaiting evidence report"]
     lines = [f"Training coverage at {utc(data['at'])} | {len(data['catalogue'])} named scenarios | {data['trials']} paper comparisons | {data['shadow_models']} comparison model versions"]
+    lines.extend(research_lines(data))
     if "lessons" in data:
         lines.extend(trade_lesson_lines(data["lessons"]))
     for r in data["leaders"]:

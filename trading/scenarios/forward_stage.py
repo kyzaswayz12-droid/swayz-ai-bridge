@@ -316,11 +316,18 @@ def observe(db, now, sizes, fees):
             )
 
 
-def price_study(db, row, plan):
+def price_study(db, row, plan, failures=None):
     """Return gross and costed policy/comparator bps on the same initial capital."""
     sid, start, end = row["sid"], row["entry"], row["due"]
     v, q = plan["venue"], plan["quantity"]
     peer = "kraken" if v == "coinbase" else "coinbase"
+    def missing(venue, at, field):
+        if failures is not None:
+            cause = db.execute("SELECT reason FROM unavailable WHERE venue=? AND at=?", (venue, at)).fetchone()
+            item = dict(venue=venue, at=at, input=field, cause=cause[0] if cause else "unrecorded")
+            if item not in failures:
+                failures.append(item)
+
     if sid == 30:
 
         def volume(opened):
@@ -328,6 +335,12 @@ def price_study(db, row, plan):
                 "SELECT count(*),sum(volume) FROM marks WHERE venue=? AND at>? AND at<=?",
                 (v, opened, opened + 1800),
             ).fetchone()
+            if count != 30 and failures is not None:
+                present = {r[0] for r in db.execute("SELECT at FROM marks WHERE venue=? AND at>? AND at<=?",
+                                                     (v, opened, opened+1800))}
+                for at in range(opened+60, opened+1801, 60):
+                    if at not in present:
+                        missing(v, at, "volume")
             return total if count == 30 else None
 
         a, b = volume(plan["actual_open"]), volume(plan["fixed_london"])
@@ -350,7 +363,10 @@ def price_study(db, row, plan):
         }
         for venue in venues
     }
-    if any(start not in b or end not in b for b in books.values()):
+    absent = [(venue, at) for venue in venues for at in (start, end) if at not in books[venue]]
+    if absent:
+        for venue, at in absent:
+            missing(venue, at, "book")
         return None
 
     def ret(ask, bid, fee):
@@ -361,18 +377,24 @@ def price_study(db, row, plan):
             10000 * ((bid * (1 - fee)) / (ask * (1 + fee)) - 1),
         )
 
+    def price(venue, at, side, size):
+        px = walk(books[venue][at], side, size)
+        if px is None and failures is not None:
+            item = dict(venue=venue, at=at, input=side, quantity=size, cause="insufficient_visible_depth")
+            if item not in failures:
+                failures.append(item)
+        return px
+
     def long(venue, arrival):
-        return ret(
-            walk(books[venue][arrival], "asks", q),
-            walk(books[venue][end], "bids", q),
-            plan["fees"][venue] / 10000,
-        )
+        return ret(price(venue, arrival, "asks", q), price(venue, end, "bids", q), plan["fees"][venue]/10000)
 
     fee = plan["fees"][v] / 10000
-    policy, control = long(v, start), (0.0, 0.0)
+    policy, control = None, (0.0, 0.0)
+    if sid not in (45, 50, 52, 60):
+        policy = long(v, start)
     if sid in (45, 52):
-        early = walk(books[v][start], "bids", q)
-        late = walk(books[v][end], "bids", q)
+        early = price(v, start, "bids", q)
+        late = price(v, end, "bids", q)
         if not early or not late:
             return None
         ref = mid(books[v][start])
@@ -384,12 +406,16 @@ def price_study(db, row, plan):
         control = policy
         if sid == 53:
             if start + 60 not in books[v]:
+                missing(v, start + 60, "book")
                 return None
             control = long(v, start + 60)
         else:
             policy = (0.0, 0.0)
             for t in range(start, end - 60, 60):
                 if t not in books[v] or t + 60 not in books[v]:
+                    for at in (t, t+60):
+                        if at not in books[v]:
+                            missing(v, at, "book")
                     return None
                 if sid == 47:
                     trigger = (
@@ -407,6 +433,9 @@ def price_study(db, row, plan):
                         for venue in venues
                     ]
                     if not all(flows):
+                        for venue, flow in zip(venues, flows):
+                            if flow is None:
+                                missing(venue, t, "signed_flow")
                         return None
                     trigger = all(r["buy"] > r["sell"] for r in flows)
                 if trigger:
@@ -428,6 +457,7 @@ def price_study(db, row, plan):
                 ).fetchone()
                 if quiet is not None and quiet[0] == 0:
                     continue
+                missing(v, t, "signed_flow")
                 return None
             bought |= bool(
                 flow["sell_low"]
@@ -443,8 +473,7 @@ def price_study(db, row, plan):
             control = policy
         else:
             control = (0.0, 0.0)
-        terminal = books[v][end]
-        buy_leg = ret(bid, walk(terminal, "bids", q), fee) if bought else (0.0, 0.0)
+        buy_leg = ret(bid, price(v, end, "bids", q), fee) if bought else (0.0, 0.0)
         if buy_leg is None:
             return None
         if sid == 49:
@@ -452,7 +481,7 @@ def price_study(db, row, plan):
         else:
             # One funded bid plus one pre-owned unit, normalized to that total capital.
             # Benchmark rests the bid only. Both start with the same funded inventory.
-            cover = walk(terminal, "asks", q) if sold else bid
+            cover = price(v, end, "asks", q) if sold else bid
             if not cover:
                 return None
             sell_leg = (
@@ -472,9 +501,9 @@ def price_study(db, row, plan):
                 policy = tuple((a + b) / 2 for a, b in zip(buy_leg, sell_leg))
             control = tuple(x / 2 for x in buy_leg)
     if sid == 60:
-        halves = [walk(books[x][start], "asks", q / 2) for x in venues]
+        halves = [price(x, start, "asks", q / 2) for x in venues]
         singles = [
-            (walk(books[x][start], "asks", q), plan["fees"][x] / 10000) for x in venues
+            (price(x, start, "asks", q), plan["fees"][x] / 10000) for x in venues
         ]
         singles = [(px, f) for px, f in singles if px is not None]
         if not all(halves) or not singles:
@@ -512,7 +541,8 @@ def settle(db, now):
         (now,),
     ).fetchall()
     for row in rows:
-        result = price_study(db, row, json.loads(row["plan"]))
+        failures = [] if now >= row["due"] + 7200 else None
+        result = price_study(db, row, json.loads(row["plan"]), failures)
         if result is None:
             if now >= row["due"] + 7200:
                 resolve(
@@ -520,7 +550,7 @@ def settle(db, now):
                     row,
                     now,
                     "incomplete",
-                    {"reason": "missing_covered_books_signed_flow_or_depth"},
+                    {"reason": "missing_covered_books_signed_flow_or_depth", "inputs": failures},
                 )
         elif row["sid"] == 30:
             resolve(db, row, now, "activity", result)
