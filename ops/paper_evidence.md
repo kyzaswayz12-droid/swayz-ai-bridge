@@ -11,3 +11,9 @@ The observer reads the live scenario ledger and expanded rotation database using
 * Stress fixtures exercise missed quotes, stale quotes, insufficient bid size and a simultaneous 20% gap in BTC and ETH. They run separately in memory. Their loss and refusal results never enter the real observation or training counts.
 
 Activate as learner administrator from the pinned repository checkout using bash ops/install_paper_evidence.sh. The systemd observer has no network access. The existing Slack reporter delivers its summaries.
+
+## Per-trade lessons
+
+Newly enrolled immediate and five-minute-delayed BTC entries store separate execution evidence and a common scheduled exit. For priceable endpoints the observer reconciles midpoint return, crossing the best quotes, walking deeper levels for the registered size, and the two assumed fees to the existing net return in basis points. The observed path stores the best and worst sampled executable bid returns including fees, timestamps and counts of priced, missing and size-constrained minutes. Missing minutes receive the existing grace period before finalisation. These are minute samples, not tick extrema. A missing entry or exit cannot produce a win or a loss.
+
+Original scenario forecasts are copied from the decision made before entry, with the candidate or incumbent ID. The realized advantage and downside use the original policy/comparator targets. Warm-up placeholders do not count as model predictions. Comparison models also estimate downside as mean realized loss magnitude (including zero for gains). Existing model versions without a downside estimate remain usable. Forecast bands are evaluated on independent completed windows. Detailed records begin with new enrollments; existing paper outcome reasons are included in the summary.
