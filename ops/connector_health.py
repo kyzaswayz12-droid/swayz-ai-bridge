@@ -90,6 +90,67 @@ def evidence_lines(path=STATE / "swayz-paper-evidence/coverage.json"):
     return lines
 
 
+KRAKEN = {"AUD", "BTC", "ETH", "EUR", "GBP", "SOL", "XRP"}
+US_LISTED = set(SYMBOLS) - KRAKEN
+
+
+def switch_receipt(root=STATE):
+    try:
+        with closing(sqlite3.connect((root/"swayz-expanded-paper/rotation.sqlite").as_uri() + "?mode=ro", uri=True, timeout=2)) as rotation_db, closing(sqlite3.connect((root/"swayz-paper-evidence/evidence.sqlite").as_uri() + "?mode=ro", uri=True, timeout=2)) as audit:
+            return switch_details(rotation_db, audit)
+    except (sqlite3.Error, ValueError, TypeError, KeyError, OSError):
+        return ["Cross-market decision: records unavailable"]
+
+
+def switch_details(rotation_db, audit):
+    audit.execute("BEGIN")
+    rotation_db.execute("BEGIN")
+    armed = audit.execute("SELECT value FROM settings WHERE key='armed'").fetchone()
+    latest = rotation_db.execute("SELECT report FROM rotation ORDER BY slot DESC LIMIT 1").fetchone()
+    if not armed or not latest:
+        return ["Cross-market decision: awaiting portfolio observations"]
+    report = json.loads(latest[0])
+    forecast = set(report["forecast"])
+    us_n = max((n for key, (n, _) in report["training"].items() if key.split("/")[0] in US_LISTED), default=0)
+    lines = [f"Decision readiness at {utc(report['observed_at'])}: {len(US_LISTED & forecast)} US-listed and {len(KRAKEN & forecast)} Kraken forecasts; most US-listed examples in one trend class {us_n} (30 needed)."]
+    # The result for hour H prices the target selected at H-2 and applied at H-1.
+    # Use the reason recorded at selection. The fill snapshot also contains a newer target.
+    rows = rotation_db.execute("""
+        SELECT d.slot,d.report,f.report,v.report FROM rotation d
+        LEFT JOIN rotation f ON f.slot=d.slot+1 LEFT JOIN rotation v ON v.slot=d.slot+2
+        WHERE d.slot>=? AND json_extract(d.report,'$.accounts.all.decision_reason')='highest_expected_return_after_switch_costs'
+        ORDER BY d.slot""",(armed[0]//3600,))
+    pending = None
+    for slot, decision, fill, valuation in rows:
+        d = json.loads(decision)
+        candidates = set(d["forecast"]) & set(d["books"])
+        if d["observed_at"] < armed[0] or not (candidates & US_LISTED and candidates & KRAKEN):
+            continue
+        account = d["accounts"]["all"]
+        target, = account["next_target"]
+        held, = account["positions"]
+        prefix = f"{utc(d['observed_at'])} | held {held}, chose {target}"
+        if not fill or not valuation:
+            pending = prefix + " | waiting for consecutive fill and valuation hours"
+            continue
+        f, v = json.loads(fill), json.loads(valuation)
+        if any(abs(b["observed_at"]-a["observed_at"]-3600)>300 for a,b in ((d,f),(f,v))):
+            continue
+        applied = f["accounts"]["all"]
+        scored = audit.execute("SELECT result FROM switches WHERE slot=?", (slot+2,)).fetchone()
+        if not scored:
+            pending = prefix + " | awaiting comparison observer"
+            continue
+        result = json.loads(scored[0])
+        if any(result[k] is None for k in ("chosen","held","cash")):
+            pending = prefix + " | unavailable benchmark price or size"
+            continue
+        lines.append(f"First scored cross-market choice: {prefix} | {utc(f['observed_at'])} {applied['fill']} | valued {utc(v['observed_at'])} | versus hold USD {result['chosen']-result['held']:+.2f} | versus cash USD {result['chosen']-result['cash']:+.2f}.")
+        return lines
+    lines.append("Cross-market decision: " + (pending or "awaiting an eligible US-listed and Kraken forecast at the same decision time"))
+    return lines
+
+
 def main():
     if socket.gethostname().split(".")[0] != "ubuntu-s-2vcpu-4gb-lon1":
         raise SystemExit("Run on the learner droplet.")
@@ -105,7 +166,7 @@ def main():
         subprocess.run(["systemctl", "start", UNIT], check=True)
         print("Learner report updated. Check #swayz-health.")
     elif sys.argv[1:] == ["publish"]:
-        message = "\n".join([health["report"]("learner"), *connector_lines(), *evidence_lines()])
+        message = "\n".join([health["report"]("learner"), *connector_lines(), *evidence_lines(), *switch_receipt()])
         health["send"](health["WEBHOOK"].read_text().strip(), message)
     else:
         raise SystemExit("Use install or publish.")
