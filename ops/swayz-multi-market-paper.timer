@@ -1,0 +1,10 @@
+[Unit]
+Description=Observe multi-market paper portfolios hourly
+
+[Timer]
+OnCalendar=*-*-* *:02:00 UTC
+Persistent=yes
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
