@@ -1,0 +1,17 @@
+[Unit]
+Description=Swayz prospective paper comparisons and scenario coverage
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/swayz/paper-evidence
+ExecStart=/opt/swayz/continuous-learning/.venv/bin/python -B -m trading.scenarios.paper_audit
+StateDirectory=swayz-paper-evidence
+StateDirectoryMode=0700
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+UMask=0077
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+Nice=10

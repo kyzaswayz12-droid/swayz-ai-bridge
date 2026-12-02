@@ -1,0 +1,7 @@
+[Unit]
+Description=Update Swayz paper comparisons and training coverage
+[Timer]
+OnCalendar=*-*-* *:03/15:00 UTC
+Persistent=yes
+[Install]
+WantedBy=timers.target

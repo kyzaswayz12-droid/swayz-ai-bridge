@@ -68,6 +68,28 @@ def connector_lines(root=STATE):
     return result
 
 
+def evidence_lines(path=STATE / "swayz-paper-evidence/coverage.json"):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return ["Training coverage: awaiting evidence report"]
+    lines = [f"Training coverage at {utc(data['at'])} | {len(data['catalogue'])} named scenarios | {data['trials']} paper comparisons | {data['shadow_models']} comparison model versions"]
+    for r in data["leaders"]:
+        screen = "passed" if r["monthly_screen"] else "pending"
+        lines.append(f"#{r['id']} {r['name']}: {r['windows']}/120 windows, {r['dates']}/28 dates, monthly screen {screen}")
+    # Rotate the complete roster over four regular reports to keep it readable on a phone.
+    import time
+    page = int(time.time())//900 % 4
+    lines.append(f"Coverage page {page+1}/4 (decisions, incomplete, best-scope windows/dates)")
+    for r in data["catalogue"][page*25:(page+1)*25]:
+        score = max(r["scopes"], key=lambda s:min(1,s["windows"]/120)+min(1,s["dates"]/28), default={"windows":0,"dates":0})
+        missing = " " + ",".join(r["missing"]) if r["missing"] else ""
+        lines.append(f"#{r['id']} {r['name']} — {r['status']}{missing} ({r['decisions']}, {r['incomplete']}, {score['windows']}/{score['dates']})")
+    switch = data["switch_comparison"]
+    lines.append(f"Switch/hold/cash: {switch['paired']} comparable hourly observations, {switch['unavailable']} unpriced")
+    return lines
+
+
 def main():
     if socket.gethostname().split(".")[0] != "ubuntu-s-2vcpu-4gb-lon1":
         raise SystemExit("Run on the learner droplet.")
@@ -83,7 +105,7 @@ def main():
         subprocess.run(["systemctl", "start", UNIT], check=True)
         print("Learner report updated. Check #swayz-health.")
     elif sys.argv[1:] == ["publish"]:
-        message = "\n".join([health["report"]("learner"), *connector_lines()])
+        message = "\n".join([health["report"]("learner"), *connector_lines(), *evidence_lines()])
         health["send"](health["WEBHOOK"].read_text().strip(), message)
     else:
         raise SystemExit("Use install or publish.")
