@@ -78,7 +78,7 @@ def proposal_json_schema():
                                             "content":{"type":"string"}}}}}}
 
 
-def prepare_openai_request(model: str, instruction: str, task: str, *, max_output_tokens=1500, structured_proposal=False):
+def prepare_openai_request(model: str, instruction: str, task: str, *, max_output_tokens=1500, structured_proposal=False, proposal_schema=None):
     _require_text(model,"model")
     _require_text(instruction,"instruction")
     _require_text(task,"task")
@@ -88,7 +88,7 @@ def prepare_openai_request(model: str, instruction: str, task: str, *, max_outpu
              "max_output_tokens":max_output_tokens,"reasoning":{"effort":"low"},"store":False}
     if structured_proposal:
         payload["text"]={"format":{"type":"json_schema","name":"development_proposal",
-                                   "strict":True,"schema":proposal_json_schema()}}
+                                   "strict":True,"schema":proposal_json_schema() if proposal_schema is None else proposal_schema}}
         # Keep request overhead inside the existing cost-preview allowance.
         # Serialized bytes are a planning proxy, not a provider billing cap.
         overhead={k:v for k,v in payload.items() if k!="input"}
