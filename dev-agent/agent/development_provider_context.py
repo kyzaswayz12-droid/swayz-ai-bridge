@@ -6,6 +6,7 @@ import re
 
 from .change_plan import BLOCKED, PATH, SHA64
 from .collaboration_cost_preview import MAX_TASK_BYTES
+from .development_lesson_memory import LESSONS
 
 
 _FIELDS = {"description", "receipt_sha256", "source_files", "editable_files", "stop_generation"}
@@ -27,7 +28,7 @@ def validate_development_paths(paths):
 
 
 def encode_development_context(context):
-    if not isinstance(context, dict) or set(context) != _FIELDS:
+    if not isinstance(context, dict) or set(context) not in (_FIELDS, _FIELDS | {"review_checks"}):
         raise ValueError("Invalid development context schema")
     task = context["description"]
     receipt = context["receipt_sha256"]
@@ -41,6 +42,12 @@ def encode_development_context(context):
             or not isinstance(editable, list) or not 1 <= len(editable) <= 12
             or any(not isinstance(source, str) for source in sources.values())):
         raise ValueError("Invalid development context")
+    if "review_checks" in context:
+        checks = context["review_checks"]
+        if (not isinstance(checks, list) or not 1 <= len(checks) <= len(LESSONS)
+                or any(not isinstance(c, str) or c not in LESSONS.values() for c in checks)
+                or len(set(checks)) != len(checks)):
+            raise ValueError("Invalid advisory review checks")
     validate_development_paths(sources)
     validate_development_paths(editable)
     if len(set(editable)) != len(editable):
