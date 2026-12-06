@@ -42,6 +42,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(set(item["required"]),{"path","content"})
         self.assertEqual(set(item["properties"]),{"path","content"})
         self.assertEqual(p["max_output_tokens"],3072)
+        self.assertEqual(p["reasoning"],{"effort":"low"})
         self.assertFalse(p["store"])
         self.assertNotIn("text",prepare_openai_request("model","instruction","task"))
 
@@ -52,7 +53,7 @@ class ProviderTests(unittest.TestCase):
     def test_incomplete_and_refused_openai_outputs_are_rejected(self):
         good={"status":"completed","output":[{"content":[{"type":"output_text","text":"{}"}]}],
               "usage":{"input_tokens":172,"output_tokens":1350}}
-        for status in ("incomplete","failed","cancelled","in_progress"):
+        for status in ("incomplete","failed","cancelled","in_progress",None):
             with self.subTest(status=status):
                 with self.assertRaisesRegex(ValueError,"Incomplete OpenAI response"):
                     openai_response(json.dumps(dict(good,status=status)).encode())
