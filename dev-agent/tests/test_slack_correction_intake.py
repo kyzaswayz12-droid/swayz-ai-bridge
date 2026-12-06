@@ -65,13 +65,16 @@ class SlackCorrectionIntakeTests(unittest.TestCase):
                 ledger=CorrectionLedger(path)
                 try:
                     from unittest.mock import patch
-                    from types import SimpleNamespace
+                    from os import stat_result
                     # Fixture ownership substitutes for the provisioned root boundary.
                     real_stat=Path.stat
                     def root_stat(p,*args,**kwargs):
                         info=real_stat(p,*args,**kwargs)
                         if p==path or p in path.parents:
-                            return SimpleNamespace(st_uid=0,st_mode=info.st_mode & ~0o022)
+                            fields=list(info)
+                            fields[0]=info.st_mode & ~0o022
+                            fields[4]=0
+                            return stat_result(fields)
                         return info
                     with patch("agent.correction_receipt_inbox.os.geteuid",return_value=0), patch.object(Path,"stat",root_stat):
                         result=transfer_receipt(inbox,ledger,child_job=child,key=key,
