@@ -75,12 +75,12 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
             result = remote_client.request("approve_correction", job_id=child, approval=approval)
             if (result.get("action"),result.get("job_id"),result.get("state"),
                     result.get("request_sha256"),result.get("execution_authorised")) != (
-                    "approve_correction",child,"signed_receipt_recorded",fingerprint,False):
+                    "approve_correction",child,"receipt_pending_privileged_verification",fingerprint,False):
                 raise ValueError("Correction approval unconfirmed")
             if result["execution_authorised"] is not False:
                 raise ValueError("Unexpected execution authority")
             return Reply(action.channel, action.thread_ts,
-                         f"Correction approval recorded for {child}, USD 0.05 cap. Execution remains disabled.")
+                         f"Correction receipt received for {child}, USD 0.05 cap. Awaiting privileged verification. Execution remains disabled.")
         if operation in ("approve", "run"):
             development = operation == "run"
             feature_flag = ("SWAYZ_SLACK_DEVELOPMENT_INTAKE_ENABLED" if development
