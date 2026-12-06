@@ -9,6 +9,7 @@ from .core import Ignore, Reply
 import re
 
 SLACK_APPROVAL_COMMAND = "swayz approve label-validator usd0.05"
+CORRECTION_COMMAND = re.compile(r"swayz approve correction (slack-[a-f0-9]{24}) ([a-f0-9]{64}) usd0\.05")
 
 
 _JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -42,6 +43,8 @@ def handle_control_event(payload, settings, store, now):
         if not 1 <= len(task) <= 400:
             return Ignore("invalid_control")
         message = "Development submission unavailable: trusted worker control is not connected."
+    elif CORRECTION_COMMAND.fullmatch(text.strip()):
+        message = "Correction approval unavailable: trusted worker control is not connected."
     elif text.strip() == SLACK_APPROVAL_COMMAND:
         message = "Slack approval unavailable: trusted worker control is not connected."
     elif len(parts) == 2 and parts[1].lower() == "stop":

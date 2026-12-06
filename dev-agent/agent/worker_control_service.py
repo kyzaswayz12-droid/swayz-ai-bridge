@@ -13,7 +13,7 @@ from .slack_provider_status import read_failure, read_failure_detail, read_revie
 class WorkerControlService:
     def __init__(self, replay_path, stop_path, journal_path, key, *, task_db=None, job_db=None, held_db=None,
                  approval_db=None, approval_owner=None, approval_channel=None,
-                 development_approvals_enabled=False):
+                 development_approvals_enabled=False, correction_db=None):
         self.approvals = (SlackApprovalStore(approval_db, approval_owner, approval_channel)
                           if approval_db is not None else None)
         if development_approvals_enabled and self.approvals is None:
@@ -21,6 +21,16 @@ class WorkerControlService:
         self.development_approvals = (SlackApprovalStore(
             approval_db, approval_owner, approval_channel, development=True)
             if development_approvals_enabled else None)
+        self.correction_db = None
+        self.correction_owner = approval_owner
+        self.correction_channel = approval_channel
+        self.correction_key = key
+        if correction_db is not None:
+            path = Path(correction_db)
+            if (self.approvals is None or not path.is_absolute() or path.resolve() != path
+                    or not path.is_file() or path.stat().st_mode & 0o077):
+                raise PermissionError("Private pre-provisioned correction ledger and pinned owner required")
+            self.correction_db = path
         self.auth = ControlAuthenticator(replay_path, key)
         self.stop = EmergencyStop(stop_path)
         self.journal = WorkerJournal(journal_path)
@@ -41,6 +51,33 @@ class WorkerControlService:
         if action == "suggest":
             return {"action": "suggest", "recent_outcomes": self.journal.recent_slack_outcomes(),
                     "development_enabled": self.development_approvals is not None}
+        if action == "approve_correction":
+            if self.correction_db is None:
+                raise PermissionError("Correction intake disabled")
+            import hashlib
+            import hmac
+            import json
+            import time
+            from .correction_policy import CorrectionLedger
+            from .signed_correction_approval import DOMAIN, accept_receipt
+            a = request["approval"]
+            # Translate only authenticated bridge fields into the distinct
+            # correction receipt domain. No task or execution command accepted.
+            document = {"action":action,"child_job":request["job_id"],
+                        "request_sha256":a["request_sha256"],"owner":a["user"],
+                        "channel":a["channel"],"event_ts":a["event_ts"],
+                        "timestamp":request["timestamp"],"nonce":request["nonce"],
+                        "max_usd_cents":a["max_usd_cents"]}
+            body = json.dumps(document,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
+            sig = hmac.new(self.correction_key,DOMAIN+body,hashlib.sha256).hexdigest()
+            ledger = CorrectionLedger(self.correction_db)
+            try:
+                result = accept_receipt(ledger,body,sig,key=self.correction_key,
+                    owner=self.correction_owner,channel=self.correction_channel,
+                    now=int(time.time()) if now is None else int(now))
+            finally:
+                ledger.close()
+            return {"action":action,"job_id":request["job_id"],**result}
         if action in ("approve_label_validator", "approve_development"):
             store = self.development_approvals if action == "approve_development" else self.approvals
             if store is None:

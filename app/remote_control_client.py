@@ -27,9 +27,9 @@ class RemoteControlClient:
         self.ca_file = str(path)
 
     def request(self, action, *, job_id=None, task=None, approval=None):
-        if action not in ("status", "suggest", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development"):
+        if action not in ("status", "suggest", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development", "approve_correction"):
             raise PermissionError("Unsupported control action")
-        if action in ("job_status", "develop", "stage", "approve_label_validator", "approve_development"):
+        if action in ("job_status", "develop", "stage", "approve_label_validator", "approve_development", "approve_correction"):
             if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
                 raise ValueError("Invalid job ID")
         elif job_id is not None:
@@ -43,7 +43,7 @@ class RemoteControlClient:
                    "nonce": secrets.token_hex(16), "timestamp": int(time.time())}
         if action in ("develop", "stage"):
             payload["task"] = task.strip()
-        if action in ("approve_label_validator", "approve_development"):
+        if action in ("approve_label_validator", "approve_development", "approve_correction"):
             if not isinstance(approval, dict):
                 raise ValueError("Slack approval required")
             payload["approval"] = approval
@@ -80,4 +80,6 @@ class RemoteControlClient:
             raise ValueError("Development admission not confirmed")
         if action in ("stage", "approve_label_validator", "approve_development") and (data.get("job_id") != job_id or data.get("state") != "held"):
             raise ValueError("Held staging not confirmed")
+        if action == "approve_correction" and (data.get("job_id") != job_id or data.get("state") != "signed_receipt_recorded" or data.get("request_sha256") != approval.get("request_sha256") or data.get("execution_authorised") is not False):
+            raise ValueError("Correction receipt not confirmed")
         return data
