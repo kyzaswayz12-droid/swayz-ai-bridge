@@ -58,8 +58,8 @@ class WorkerControlService:
             import hmac
             import json
             import time
-            from .correction_policy import CorrectionLedger
-            from .signed_correction_approval import DOMAIN, accept_receipt
+            from .correction_receipt_inbox import record_incoming_receipt
+            from .signed_correction_approval import DOMAIN
             a = request["approval"]
             # Translate only authenticated bridge fields into the distinct
             # correction receipt domain. No task or execution command accepted.
@@ -70,13 +70,10 @@ class WorkerControlService:
                         "max_usd_cents":a["max_usd_cents"]}
             body = json.dumps(document,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
             sig = hmac.new(self.correction_key,DOMAIN+body,hashlib.sha256).hexdigest()
-            ledger = CorrectionLedger(self.correction_db)
-            try:
-                result = accept_receipt(ledger,body,sig,key=self.correction_key,
-                    owner=self.correction_owner,channel=self.correction_channel,
+            result = record_incoming_receipt(self.correction_db,body,sig,
+                    key=self.correction_key,owner=self.correction_owner,
+                    channel=self.correction_channel,
                     now=int(time.time()) if now is None else int(now))
-            finally:
-                ledger.close()
             return {"action":action,"job_id":request["job_id"],**result}
         if action in ("approve_label_validator", "approve_development"):
             store = self.development_approvals if action == "approve_development" else self.approvals
