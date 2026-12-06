@@ -4,7 +4,7 @@ The bridge invokes this only after Slack HTTP signature verification.
 The caller must enforce channel/user allowlists and durable deduplication.
 No control service is enabled by importing this module.
 """
-from .control import handle_control_event
+from .control import handle_control_event, CORRECTION_COMMAND
 from .completion_reporting import PROVIDER_FAILURE_MESSAGES, failure_summary, slack_job_id
 from .core import Ignore, Reply
 import logging
@@ -63,6 +63,24 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
     if operation == "job":
         operation = "job_status"
     try:
+        correction = CORRECTION_COMMAND.fullmatch(payload["event"]["text"].strip())
+        if correction:
+            if os.environ.get("SWAYZ_SLACK_CORRECTION_INTAKE_ENABLED") != "1":
+                return Reply(action.channel, action.thread_ts, "Slack correction approval intake is disabled.")
+            event = payload["event"]
+            child, fingerprint = correction.groups()
+            approval = {"user":event["user"],"channel":event["channel"],
+                        "event_ts":event["ts"],"request_sha256":fingerprint,
+                        "scope":"development-correction-v1","max_usd_cents":5}
+            result = remote_client.request("approve_correction", job_id=child, approval=approval)
+            if (result.get("action"),result.get("job_id"),result.get("state"),
+                    result.get("request_sha256"),result.get("execution_authorised")) != (
+                    "approve_correction",child,"signed_receipt_recorded",fingerprint,False):
+                raise ValueError("Correction approval unconfirmed")
+            if result["execution_authorised"] is not False:
+                raise ValueError("Unexpected execution authority")
+            return Reply(action.channel, action.thread_ts,
+                         f"Correction approval recorded for {child}, USD 0.05 cap. Execution remains disabled.")
         if operation in ("approve", "run"):
             development = operation == "run"
             feature_flag = ("SWAYZ_SLACK_DEVELOPMENT_INTAKE_ENABLED" if development
