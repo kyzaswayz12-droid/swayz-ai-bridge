@@ -19,7 +19,7 @@ FIELDS = {"job_id","manifest_sha256","commit_sha","image_digest","state",
 
 
 def canonical(document):
-    if not isinstance(document,dict) or set(document)!=FIELDS:
+    if not isinstance(document,dict) or set(document) not in (FIELDS,FIELDS | {"exit_code","output_sha256"}):
         raise ValueError("Invalid terminal evidence fields")
     for field,pattern in (("job_id",JOB),("manifest_sha256",SHA),("commit_sha",COMMIT),
                           ("image_digest",IMAGE),("request_sha256",SHA)):
@@ -32,6 +32,14 @@ def canonical(document):
     if document["state"] in ("passed","failed") and not (
             document["cleanup_verified"] and document["docker_executed"]):
         raise ValueError("Inconsistent terminal evidence outcome")
+    if "exit_code" in document:
+        code=document["exit_code"]
+        if ((code is not None and (type(code) is not int or not -255<=code<=255))
+                or (document["state"]=="passed" and code!=0)
+                or (document["state"]=="failed" and (code is None or code==0))
+                or not isinstance(document["output_sha256"],str)
+                or not SHA.fullmatch(document["output_sha256"])):
+            raise ValueError("Invalid diagnostic binding")
     return json.dumps(document,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
 
 
