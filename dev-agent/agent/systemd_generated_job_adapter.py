@@ -77,12 +77,14 @@ def run_prepared_generated_job(*, job_id, snapshot, snapshot_root,
             terminal = read_terminal(ROOT, key.read_bytes(), **identity)
             if record is None or record[0] != terminal["state"]:
                 raise PermissionError("Terminal and journal disagree")
+            if "exit_code" not in terminal or terminal["exit_code"] != record[1] or terminal["output_sha256"] != hashlib.sha256(record[2].encode("utf-8")).hexdigest():
+                raise PermissionError("Signed diagnostic record mismatch")
+            if (terminal["state"] == "passed") != (result.returncode == 0):
+                raise PermissionError("Terminal and systemd disagree")
             if job_id.startswith("slack-"):
                 publish_authenticated_terminal(job_id, terminal)
         except (OSError, ValueError, PermissionError):
             # Missing or inconsistent evidence cannot become a pass.
-            return {"state":"blocked","cleanup_verified":False}
-        if (terminal["state"] == "passed") != (result.returncode == 0):
             return {"state":"blocked","cleanup_verified":False}
         return {"state":terminal["state"],"cleanup_verified":terminal["cleanup_verified"]}
     passed = result.returncode == 0 and record is not None and record[0] == "passed"
