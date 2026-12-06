@@ -28,7 +28,7 @@ def _parse_json(body: bytes):
 
 def openai_response(body: bytes) -> ModelResponse:
     data=_parse_json(body)
-    if data.get("status") not in (None, "completed"):
+    if data.get("status", "completed") != "completed":
         raise ValueError("Incomplete OpenAI response; no proposal")
     pieces=[]
     for item in data.get("output",[]):
@@ -85,7 +85,7 @@ def prepare_openai_request(model: str, instruction: str, task: str, *, max_outpu
     if type(max_output_tokens) is not int or not 1<=max_output_tokens<=4096:
         raise ValueError("Invalid output cap")
     payload={"model":model,"instructions":instruction,"input":task,
-             "max_output_tokens":max_output_tokens,"store":False}
+             "max_output_tokens":max_output_tokens,"reasoning":{"effort":"low"},"store":False}
     if structured_proposal:
         payload["text"]={"format":{"type":"json_schema","name":"development_proposal",
                                    "strict":True,"schema":proposal_json_schema()}}
