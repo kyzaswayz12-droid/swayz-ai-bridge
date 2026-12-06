@@ -125,6 +125,21 @@ def research_lines(data):
     return lines
 
 
+def economic_lines(data):
+    if not data:
+        return ["Economics: awaiting first snapshot"]
+    lines = [f"Economics at {utc(data['observed_at'])}: {data['state']} (descriptive only; not training)."]
+    if data["state"] != "available":
+        return lines
+    lines.append(f"Immediate entries: {data['priced']}/{data['settled']} priced, {data['excluded']} excluded, {data['cost_reversed']} cost-reversed.")
+    lines.append("Hypothetical round-trip fees | mean net bp / reversed losses recovered: " +
+                 " | ".join(f"{fee}: {data['cases'][fee]['mean_net_bps']:+.2f} / {data['cases'][fee]['recovered']}" for fee in ("26","40","100")))
+    best = data.get("strongest")
+    if best:
+        lines.append(f"Exploratory best at 40 bp: #{best['scenario']} {best['venue']} {best['quantity']} BTC {best['registered_duration_seconds']}s {best['action']} | {best['mean_net_bps']:+.2f} bp, n={best['priced']} (overlap possible).")
+    return lines
+
+
 def evidence_lines(path=STATE / "swayz-paper-evidence/coverage.json"):
     try:
         data = json.loads(path.read_text())
@@ -132,6 +147,7 @@ def evidence_lines(path=STATE / "swayz-paper-evidence/coverage.json"):
         return ["Training coverage: awaiting evidence report"]
     lines = [f"Training coverage at {utc(data['at'])} | {len(data['catalogue'])} named scenarios | {data['trials']} paper comparisons | {data['shadow_models']} comparison model versions"]
     lines.extend(research_lines(data))
+    lines.extend(economic_lines(data.get("economics")))
     if "lessons" in data:
         lines.extend(trade_lesson_lines(data["lessons"]))
     for r in data["leaders"]:
