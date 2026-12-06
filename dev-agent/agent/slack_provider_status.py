@@ -134,3 +134,34 @@ def read_review_patch(job_id):
             or hashlib.sha256(patch.encode("utf-8")).hexdigest() != result.get("patch_sha256")):
         raise ValueError("Invalid stored review patch")
     return {"base_sha": base, "patch": patch}
+
+
+def publish_authenticated_terminal(job_id, terminal):
+    """Root-published public summary; no raw logs or signing keys."""
+    if (terminal.get("job_id") != job_id
+            or terminal.get("host_signature_verified") is not True
+            or terminal.get("state") not in ("passed", "failed", "blocked")
+            or type(terminal.get("cleanup_verified")) is not bool):
+        raise PermissionError("Authenticated terminal evidence required")
+    path = _status_path(job_id).with_suffix(".terminal.json")
+    _publish_once(path.parent, path.name, {
+        "job_id": job_id, "state": terminal["state"],
+        "cleanup_verified": terminal["cleanup_verified"],
+    }, mode=0o644)
+
+
+def read_authenticated_terminal(job_id):
+    try:
+        raw = _read_status_file(_status_path(job_id).with_suffix(".terminal.json"), 256)
+        if raw is None:
+            return None
+        value = json.loads(raw)
+        if (not isinstance(value, dict)
+                or set(value) != {"job_id", "state", "cleanup_verified"}
+                or value["job_id"] != job_id
+                or value["state"] not in ("passed", "failed", "blocked")
+                or type(value["cleanup_verified"]) is not bool):
+            return None
+        return value
+    except (OSError, ValueError, PermissionError):
+        return None
