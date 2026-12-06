@@ -54,7 +54,7 @@ class CorrectionLedger:
     def close(self):
         self.db.close()
 
-    def plan(self, evidence, child_job):
+    def plan(self, evidence, child_job, *, persist_request=None):
         """Consume a slot, never an approval. Child execution needs separate authority."""
         if classify(evidence) != "eligible_for_planning":
             raise PermissionError("Correction evidence is not eligible")
@@ -74,12 +74,14 @@ class CorrectionLedger:
                 raise PermissionError("Correction limit reached")
             self.db.execute("INSERT INTO correction_plans VALUES(?,?,?,?,?,?)",
                             (root,attempt,parent,child_job,evidence.evidence_sha256,str(RESERVATION_USD)))
+            plan = {"root_job":root,"parent_job":parent,"child_job":child_job,
+                    "attempt":attempt,"max_attempts":MAX_CORRECTIONS,
+                    "reservation_usd":str(RESERVATION_USD),
+                    "state":"awaiting_fresh_approval","execution_authorised":False,
+                    "provider_calls":0}
+            result = persist_request(self.db, plan) if persist_request is not None else plan
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
-        return {"root_job":root,"parent_job":parent,"child_job":child_job,
-                "attempt":attempt,"max_attempts":MAX_CORRECTIONS,
-                "reservation_usd":str(RESERVATION_USD),
-                "state":"awaiting_fresh_approval","execution_authorised":False,
-                "provider_calls":0}
+        return result
