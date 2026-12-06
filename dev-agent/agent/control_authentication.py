@@ -12,7 +12,7 @@ import time
 
 from .slack_approval import validate_slack_approval
 
-_ACTIONS = {"status", "suggest", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development"}
+_ACTIONS = {"status", "suggest", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development", "approve_correction"}
 _JOB = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _NONCE = re.compile(r"^[a-f0-9]{32,64}$")
 
@@ -35,7 +35,7 @@ def verify_control_request(raw, signature, key):
     fields = {"action", "job_id", "nonce", "timestamp"}
     if data["action"] in ("develop", "stage"):
         fields.add("task")
-    if data["action"] in ("approve_label_validator", "approve_development"):
+    if data["action"] in ("approve_label_validator", "approve_development", "approve_correction"):
         fields.add("approval")
     if set(data) != fields:
         raise ValueError("Invalid control schema")
@@ -49,6 +49,18 @@ def verify_control_request(raw, signature, key):
     elif data["action"] in ("approve_label_validator", "approve_development"):
         validate_slack_approval(data["job_id"], data["approval"], data["timestamp"],
                                 development=data["action"] == "approve_development")
+    elif data["action"] == "approve_correction":
+        a = data["approval"]
+        if (not isinstance(data["job_id"],str) or not re.fullmatch(r"slack-[a-f0-9]{24}",data["job_id"])
+                or not isinstance(a,dict) or set(a)!={"user","channel","event_ts","request_sha256","scope","max_usd_cents"}
+                or any(not isinstance(a[k],str) for k in set(a)-{"max_usd_cents"})
+                or not re.fullmatch(r"[UW][A-Z0-9]{2,31}",a["user"])
+                or not re.fullmatch(r"[CG][A-Z0-9]{2,31}",a["channel"])
+                or not re.fullmatch(r"[0-9]{1,15}\.[0-9]{1,9}",a["event_ts"])
+                or not re.fullmatch(r"[a-f0-9]{64}",a["request_sha256"])
+                or a["scope"]!="development-correction-v1" or type(a["max_usd_cents"]) is not int
+                or a["max_usd_cents"]!=5):
+            raise ValueError("Invalid correction approval")
     elif data["action"] == "job_status":
         if not isinstance(data["job_id"], str) or not _JOB.fullmatch(data["job_id"]):
             raise ValueError("Invalid job ID")
