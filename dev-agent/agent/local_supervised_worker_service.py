@@ -6,6 +6,7 @@ SQLite ledgers are authoritative, and establish race-resistant workspace
 isolation. This module does not enable unattended execution.
 """
 from dataclasses import dataclass
+import hashlib
 from .trusted_docker_executor import validate_reserved_signed_worker_plan
 from .worker_journal import WorkerJournal
 from .guarded_transport_factory import build_guarded_transport
@@ -19,6 +20,8 @@ class SupervisedWorkerOutcome:
     state: str
     cleanup_verified: bool
     docker_executed: bool
+    exit_code: int | None = None
+    output_sha256: str | None = None
 
 
 def run_local_supervised_worker(
@@ -139,6 +142,7 @@ def run_operator_supervised_worker(
                            excerpt=(result.output or "")[:12000])
         return SupervisedWorkerOutcome(
             job_id, state, result.cleanup_verified,
-            bool(getattr(transport, "_run_attempted", False)))
+            bool(getattr(transport, "_run_attempted", False)),
+            result.exit_code, hashlib.sha256((result.output or "")[:12000].encode("utf-8")).hexdigest())
     finally:
         journal.close()
