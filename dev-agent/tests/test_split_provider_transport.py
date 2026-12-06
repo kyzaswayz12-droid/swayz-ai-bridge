@@ -93,6 +93,8 @@ class ProviderTransportFixture(unittest.TestCase):
         if provider=="openai":
             self.assertEqual(key,"dummy-openai")
             self.assertEqual(payload["store"],False)
+            self.assertIs(payload["text"]["format"]["strict"], True)
+            self.assertEqual(set(payload["text"]["format"]["schema"]["properties"]["changes"]["items"]["properties"]), {"path", "content"})
             code = {"base_sha": BASE, "branch": "agent/mock-provider-test",
                     "changes": [{
                         "path":"tests/test_job_label.py",
@@ -135,6 +137,26 @@ class SplitProviderTransportTests(ProviderTransportFixture):
             self.worker()
         self.assertEqual(self.calls,["openai","anthropic"])
         self.stop_check()
+
+    def test_observed_extra_type_field_fails_closed_without_claude(self):
+        self.prepare()
+        def transport(provider,payload,key):
+            raw=self.fake_transport(provider,payload,key)
+            body=json.loads(raw)
+            item=body["output"][0]["content"][0]
+            proposal=json.loads(item["text"])
+            proposal["changes"][0]["type"]="add"
+            item["text"]=json.dumps(proposal)
+            body["status"]="completed"
+            return json.dumps(body).encode()
+        with self.assertRaisesRegex(ValueError,"Invalid change schema"):
+            self.worker(transport=transport)
+        self.assertEqual(self.calls,["openai"])
+        self.assertTrue((self.results/(JOB+".openai.json")).exists())
+        self.assertFalse((self.results/(JOB+".claude-attempt")).exists())
+        with self.assertRaises(FileExistsError):
+            self.worker(transport=transport)
+        self.assertEqual(self.calls,["openai"])
 
     def test_invalid_signature_cannot_claim_or_call(self):
         self.prepare()
