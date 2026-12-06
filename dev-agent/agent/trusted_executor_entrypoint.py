@@ -5,6 +5,7 @@ Requires a root-owned protected configuration and request file. Never accept
 control paths, signing keys, or Docker commands from an untrusted job payload.
 """
 import argparse
+import hashlib
 import json
 import os
 import stat
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from .local_supervised_worker_service import run_operator_supervised_worker
 from .executor_ledger_compatibility import verify_executor_ledger
+from .executor_terminal_evidence import sign_terminal
 
 CONFIG = Path("/etc/swayz/trusted-executor.json")
 STOP = "/var/lib/swayzcontrol/state/stop.db"
@@ -49,6 +51,7 @@ def main(argv=None):
             or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}\.json", request_path.name)):
         raise PermissionError("Request must use the protected job inbox")
     request = _protected_json(args.request, max_bytes=131072)
+    request_digest = hashlib.sha256(json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
     if request.get("job_id") != request_path.stem:
         raise PermissionError("Request job identity does not match inbox filename")
     if set(config) != {"job_db", "budget_db", "signing_key_file", "approved_image_digests"}:
@@ -89,6 +92,20 @@ def main(argv=None):
     )
     print(json.dumps({"job_id": result.job_id, "state": result.state,
                       "cleanup_verified": result.cleanup_verified}))
+    if scoped:
+        # Host-generated output only. Container stdout/stderr never enters
+        # the signed envelope. No new permissions or retry are implied.
+        envelope = sign_terminal({
+            "job_id": result.job_id,
+            "manifest_sha256": request["expected_manifest"],
+            "commit_sha": request["expected_commit_sha"],
+            "image_digest": request["image_digest"],
+            "request_sha256": request_digest,
+            "state": result.state,
+            "cleanup_verified": result.cleanup_verified,
+            "docker_executed": result.docker_executed,
+        }, secret)
+        print(json.dumps({"terminal_evidence": envelope}, sort_keys=True))
     if result.state != "passed":
         raise SystemExit(1)
 
