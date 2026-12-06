@@ -82,8 +82,9 @@ def run_prepared_generated_job(*, job_id, snapshot, snapshot_root,
         except (OSError, ValueError, PermissionError):
             # Missing or inconsistent evidence cannot become a pass.
             return {"state":"blocked","cleanup_verified":False}
-        return {"state":terminal["state"] if result.returncode != 0 or terminal["state"] == "passed" else "blocked",
-                "cleanup_verified":terminal["cleanup_verified"]} if terminal["state"] != "passed" or result.returncode == 0 else {"state":"blocked","cleanup_verified":False}
+        if (terminal["state"] == "passed") != (result.returncode == 0):
+            return {"state":"blocked","cleanup_verified":False}
+        return {"state":terminal["state"],"cleanup_verified":terminal["cleanup_verified"]}
     passed = result.returncode == 0 and record is not None and record[0] == "passed"
     return {"state": "passed" if passed else "blocked",
             "cleanup_verified": passed}
