@@ -30,8 +30,12 @@ def test_read_only_sensitivity():
                    (seq,json.dumps(detail if seq != 2 else {"enter":{}})))
     before = list(db.iterdump())
     db.execute("PRAGMA query_only=ON")
-    groups = study(db,120)["groups"]
-    entry = next(g for g in groups if g["action"]=="enter")
+    report = study(db)
+    assert report["mode"] == "current_snapshot_descriptive_only"
+    assert report["training_eligible"] is False
+    groups = report["groups"]
+    assert sum(g["settled"] for g in groups if g["action"]=="enter") == 3
+    entry = next(g for g in groups if g["action"]=="enter" and g["registered_duration_seconds"]==60)
     assert entry["settled"] == 2
     assert entry["priced"] == entry["excluded"] == entry["cost_reversed"] == 1
     assert entry["cases"]["13"]["recovered_cost_reversed"] == 1
