@@ -124,3 +124,11 @@ class SlackFailureReportingTests(unittest.TestCase):
                 path.with_suffix(".detail.json").write_text('{"stage":"grant","code":"private text"}')
                 self.assertIsNone(status.read_failure_detail(job, state))
                 self.assertEqual(status.read_failure(job), state)
+
+    def test_provider_specific_timeout_reporting(self):
+        for vendor, stage in (("openai", "openai"), ("anthropic", "claude")):
+            for label, code in (("timeout", "timeout"), ("network error", "network_error")):
+                with self.subTest(vendor=vendor, label=label):
+                    failure = dispatcher.command_failure("provider_worker", f"RuntimeError: Provider {label} ({vendor})")
+                    self.assertEqual((failure.stage, failure.code), (stage, code))
+                    self.assertTrue(status.valid_detail("provider_dispatch_failed", {"stage": stage, "code": code}))
