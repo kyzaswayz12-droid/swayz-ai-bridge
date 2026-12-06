@@ -64,12 +64,22 @@ class SlackCorrectionIntakeTests(unittest.TestCase):
                                      [("incoming_correction_receipts",)])
                 ledger=CorrectionLedger(path)
                 try:
-                    result=transfer_receipt(inbox,ledger,child_job=child,key=key,
-                                           owner="U123",channel="C123",now=1000)
-                    self.assertEqual(result["state"],"signed_receipt_recorded")
-                    with self.assertRaises(PermissionError):
-                        transfer_receipt(inbox,ledger,child_job=child,key=key,
-                                         owner="U123",channel="C123",now=1000)
+                    from unittest.mock import patch
+                    from types import SimpleNamespace
+                    # Fixture ownership substitutes for the provisioned root boundary.
+                    real_stat=Path.stat
+                    def root_stat(p,*args,**kwargs):
+                        info=real_stat(p,*args,**kwargs)
+                        if p==path or p in path.parents:
+                            return SimpleNamespace(st_uid=0,st_mode=info.st_mode & ~0o022)
+                        return info
+                    with patch("agent.correction_receipt_inbox.os.geteuid",return_value=0), patch.object(Path,"stat",root_stat):
+                        result=transfer_receipt(inbox,ledger,child_job=child,key=key,
+                                               owner="U123",channel="C123",now=1000)
+                        self.assertEqual(result["state"],"signed_receipt_recorded")
+                        with self.assertRaises(PermissionError):
+                            transfer_receipt(inbox,ledger,child_job=child,key=key,
+                                             owner="U123",channel="C123",now=1000)
                 finally:
                     ledger.close()
                 with self.assertRaises(PermissionError):
