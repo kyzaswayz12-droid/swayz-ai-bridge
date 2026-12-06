@@ -76,6 +76,40 @@ def study(db):
                          "Incomplete or unattributed trades excluded from priced results."])
 
 
+def reporting_summary(db, observed_at):
+    """Compact cumulative descriptive snapshot; never consumed by training."""
+    groups = study(db)["groups"]
+    immediate = [g for g in groups if g["action"] == "enter"]
+    priced = sum(g["priced"] for g in immediate)
+    result = dict(state="available" if priced else "no priced evidence",
+                  observed_at=observed_at, training_eligible=False,
+                  settled=sum(g["settled"] for g in immediate), priced=priced,
+                  excluded=sum(g["excluded"] for g in immediate),
+                  cost_reversed=sum(g["cost_reversed"] for g in immediate),
+                  cases={}, strongest=None)
+    for fee in (13, 20, 50):
+        cells = [g["cases"][str(fee)] for g in immediate]
+        result["cases"][str(fee*2)] = dict(
+            mean_net_bps=sum(c["net_sum"] for c in cells)/priced if priced else None,
+            recovered=sum(c["recovered_cost_reversed"] for c in cells))
+    eligible = [g for g in groups if g["priced"] >= 100]
+    if eligible:
+        best = max(eligible, key=lambda g:g["cases"]["20"]["net_sum"]/g["priced"])
+        result["strongest"] = {k:best[k] for k in ("scenario","venue","quantity",
+            "registered_duration_seconds","action","priced","original_per_side_fee_bps")}
+        result["strongest"]["mean_net_bps"] = best["cases"]["20"]["net_sum"]/best["priced"]
+    return result
+
+
+def refresh_reporting(db, previous, now):
+    """At most one successful calculation per UTC hour; fail visibly, retry next tick."""
+    if previous and previous.get("state") in ("available", "no priced evidence") and previous.get("observed_at", -3600)//3600 == now//3600:
+        return previous
+    try:
+        return reporting_summary(db, now)
+    except (sqlite3.Error, ValueError, TypeError, KeyError, OverflowError, AttributeError):
+        return dict(state="unavailable", observed_at=now, training_eligible=False)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
