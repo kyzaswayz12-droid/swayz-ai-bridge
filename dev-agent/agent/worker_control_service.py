@@ -27,9 +27,11 @@ class WorkerControlService:
         self.correction_key = key
         if correction_db is not None:
             path = Path(correction_db)
+            import os
             if (self.approvals is None or not path.is_absolute() or path.resolve() != path
-                    or not path.is_file() or path.stat().st_mode & 0o077):
-                raise PermissionError("Private pre-provisioned correction ledger and pinned owner required")
+                    or not path.is_file() or path.stat().st_mode & 0o077
+                    or path.stat().st_uid != os.geteuid()):
+                raise PermissionError("Private service-owned receipt inbox and pinned owner required")
             self.correction_db = path
         self.auth = ControlAuthenticator(replay_path, key)
         self.stop = EmergencyStop(stop_path)
