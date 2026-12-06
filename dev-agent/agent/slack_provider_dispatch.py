@@ -146,6 +146,8 @@ def dispatch_once(approval, *, claims, run_provider, prepare_reviewed, execute_r
     if outcome["state"] == "snapshot_ready" and execute_reviewed is not None:
         try:
             execution = execute_reviewed(approval, prepared)
+            if execution == {"state": "failed", "cleanup_verified": True}:
+                outcome["cleanup_verified"] = True
             if execution != {"state": "passed", "cleanup_verified": True}:
                 raise PermissionError("Offline dispatch did not pass with verified cleanup")
             outcome.update(execution)
