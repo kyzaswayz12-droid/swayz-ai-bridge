@@ -16,6 +16,7 @@ from pathlib import Path
 from .local_supervised_worker_service import run_operator_supervised_worker
 from .executor_ledger_compatibility import verify_executor_ledger
 from .executor_terminal_evidence import sign_terminal
+from .durable_terminal_evidence import ROOT as EVIDENCE_ROOT, persist_terminal
 
 CONFIG = Path("/etc/swayz/trusted-executor.json")
 STOP = "/var/lib/swayzcontrol/state/stop.db"
@@ -105,6 +106,12 @@ def main(argv=None):
             "cleanup_verified": result.cleanup_verified,
             "docker_executed": result.docker_executed,
         }, secret)
+        persist_terminal(EVIDENCE_ROOT, envelope, secret,
+                         job_id=request["job_id"],
+                         manifest_sha256=request["expected_manifest"],
+                         commit_sha=request["expected_commit_sha"],
+                         image_digest=request["image_digest"],
+                         request_sha256=request_digest)
         print(json.dumps({"terminal_evidence": envelope}, sort_keys=True))
     if result.state != "passed":
         raise SystemExit(1)
