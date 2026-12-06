@@ -1,5 +1,6 @@
 """Mock-only split root->swayzdev proof and transport tests; zero real requests."""
 import json
+import hashlib
 import os
 import sqlite3
 import tempfile
@@ -95,7 +96,8 @@ class ProviderTransportFixture(unittest.TestCase):
             self.assertEqual(payload["store"],False)
             self.assertIs(payload["text"]["format"]["strict"], True)
             self.assertEqual(set(payload["text"]["format"]["schema"]["properties"]["changes"]["items"]["properties"]), {"path", "content"})
-            code = {"base_sha": BASE, "branch": "agent/mock-provider-test",
+            props = payload["text"]["format"]["schema"]["properties"]
+            code = {"base_sha": BASE, "branch": props["branch"].get("enum", ["agent/mock-provider-test"])[0],
                     "changes": [{
                         "path":"tests/test_job_label.py",
                         "content":"import unittest\nclass Labels(unittest.TestCase):\n def test_ok(self): self.assertTrue(True)\n"
@@ -295,6 +297,11 @@ class ScopedDevelopmentTransportTests(ProviderTransportFixture):
             raw = self.fake_transport(provider, payload, key)
             if provider == "openai":
                 self.assertIn(encoded, payload["input"])
+                props = payload["text"]["format"]["schema"]["properties"]
+                self.assertEqual(props["base_sha"]["enum"], [BASE])
+                self.assertEqual(props["branch"]["enum"], ["agent/job-" + hashlib.sha256(JOB.encode("ascii")).hexdigest()[:32]])
+                self.assertEqual(props["proposal_sha256"]["enum"], ["0"*64])
+                self.assertEqual(props["changes"]["items"]["properties"]["path"]["enum"], context["editable_files"])
                 response = json.loads(raw)
                 item = response["output"][0]["content"][0]
                 proposal = json.loads(item["text"])
@@ -318,6 +325,36 @@ class ScopedDevelopmentTransportTests(ProviderTransportFixture):
         with self.assertRaisesRegex(PermissionError, "outside the approved scope"):
             self.worker(development_context=context)
         self.assertEqual(self.calls, ["openai"])
+
+    def test_empty_and_unbound_branch_rejected_before_review(self):
+        for branch, error, message in (
+                ("agent/", ValueError, "Unsafe development branch"),
+                ("agent/other-valid-branch", PermissionError, "does not match authenticated job")):
+            with self.subTest(branch=branch):
+                # Separate fixture directories and grant for every attempt.
+                fixture = ProviderTransportFixture()
+                fixture.setUp()
+                try:
+                    context = self.context()
+                    fixture.prepare(development_context=context)
+                    def transport(provider, payload, key):
+                        raw = fixture.fake_transport(provider, payload, key)
+                        body = json.loads(raw)
+                        item = body["output"][0]["content"][0]
+                        proposal = json.loads(item["text"])
+                        proposal["branch"] = branch
+                        proposal["changes"][0]["path"] = context["editable_files"][0]
+                        item["text"] = json.dumps(proposal)
+                        return json.dumps(body).encode()
+                    with self.assertRaisesRegex(error, message):
+                        fixture.worker(development_context=context, transport=transport)
+                    self.assertEqual(fixture.calls, ["openai"])
+                    self.assertFalse((fixture.results/(JOB+".claude-attempt")).exists())
+                    with self.assertRaises(FileExistsError):
+                        fixture.worker(development_context=context, transport=transport)
+                    self.assertEqual(fixture.calls, ["openai"])
+                finally:
+                    fixture.doCleanups()
 
     def test_provider_proof_refuses_a_revoked_generation(self):
         context = self.context()

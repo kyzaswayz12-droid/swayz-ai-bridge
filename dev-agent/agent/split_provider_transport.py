@@ -25,7 +25,7 @@ from .split_provider_authority import (
 )
 from .providers import (
     prepare_openai_request, prepare_anthropic_request, openai_response,
-    anthropic_response,
+    anthropic_response, proposal_json_schema,
 )
 from .http_transport import provider_transport
 from .secret_file import load_provider_keys
@@ -235,9 +235,21 @@ def run_signed_provider_handoff(*, job_id, base_sha, inbox, public_key,
             "Only edit Python paths in editable_files. Return full file contents. Tests must use stdlib unittest. "
             "Never add credentials, network access, deployment or live trading."
         )
+    schema = None
+    expected_branch = None
+    if development_context is not None:
+        expected_branch = "agent/job-" + hashlib.sha256(job_id.encode("ascii")).hexdigest()[:32]
+        schema = proposal_json_schema()
+        properties = schema["properties"]
+        properties["base_sha"]["enum"] = [base_sha]
+        properties["branch"]["enum"] = [expected_branch]
+        properties["proposal_sha256"]["enum"] = ["0" * 64]
+        properties["changes"]["items"]["properties"]["path"]["enum"] = development_context["editable_files"]
+        coder_instruction += (" Use exactly the branch and base in the schema. "
+                              "Return the required zero checksum placeholder; Swayz computes the digest.")
     request = prepare_openai_request(
         MODELS[0], coder_instruction, task, max_output_tokens=OPENAI_OUTPUT_TOKENS,
-        structured_proposal=True)
+        structured_proposal=True, proposal_schema=schema)
     # Record intent BEFORE each network boundary. If transport raises, the
     # permanent claim and intent prevent any automatic or manual replay.
     _write_once(Path(checkpoint_dir) / (job_id + ".openai-attempt"), b"attempted")
@@ -261,6 +273,8 @@ def run_signed_provider_handoff(*, job_id, base_sha, inbox, public_key,
     plan = validate_change_plan(code, approved_base_sha=base_sha,
                                 approved_proposal_sha256=digest)
     if development_context is not None:
+        if plan.branch != expected_branch:
+            raise PermissionError("Proposal branch does not match authenticated job")
         validate_development_proposal(plan, task)
     elif len(plan.changes) != 1 or plan.changes[0].path != "tests/test_job_label.py":
         raise PermissionError("Proposal scope violation")
