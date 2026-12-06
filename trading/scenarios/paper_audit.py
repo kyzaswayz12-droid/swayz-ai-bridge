@@ -7,7 +7,7 @@ from collections import defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 
-from . import continuous, input_audit, rotation_duel, trade_lessons
+from . import continuous, input_audit, rotation_duel, trade_lessons, economic_shadow
 from .common import catalog
 from .forward_btc import GRACE, walk
 from .forward_ledger import encode, distinct_windows
@@ -233,6 +233,11 @@ def run(now):
             chosen_minus_hold_usd=sum(r["chosen"]-r["held"] for r in comparable),
             chosen_minus_cash_usd=sum(r["chosen"]-r["cash"] for r in comparable))
         report.update(performance=performance(db),size_comparisons=size_comparisons(db),stress=stress_tests())
+        try:
+            previous_economics = json.loads((STATE/"coverage.json").read_text()).get("economics")
+        except (OSError, ValueError, AttributeError):
+            previous_economics = None
+        report["economics"] = economic_shadow.refresh_reporting(db, previous_economics, now)
         tmp = STATE/"coverage.tmp"
         tmp.write_text(encode(report))
         os.replace(tmp,STATE/"coverage.json")
