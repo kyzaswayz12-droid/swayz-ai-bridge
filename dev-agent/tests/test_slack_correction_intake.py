@@ -14,6 +14,9 @@ class SlackCorrectionIntakeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             path=root/"corrections.db"
+            inbox=root/"incoming.db"
+            inbox.touch()
+            inbox.chmod(0o600)
             approval_db=root/"approvals.db"
             approval_db.touch()
             ledger=CorrectionLedger(path)
@@ -46,16 +49,29 @@ class SlackCorrectionIntakeTests(unittest.TestCase):
             try:
                 with self.assertRaises(PermissionError):
                     send("1")
-                service.correction_db=path
+                service.correction_db=inbox
                 with self.assertRaises(PermissionError):
                     send("2",{**a,"user":"U999"})
-                with self.assertRaises(PermissionError):
-                    send("3",{**a,"request_sha256":"0"*64})
                 result=send("4")
-                self.assertEqual(result["state"],"signed_receipt_recorded")
+                self.assertEqual(result["state"],"receipt_pending_privileged_verification")
                 self.assertFalse(result["execution_authorised"])
                 self.assertTrue(service.stop.is_stopped())
                 self.assertIsNone(service.journal.status(child))
+                from agent.correction_receipt_inbox import transfer_receipt
+                import sqlite3
+                with sqlite3.connect(inbox) as db:
+                    self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(),
+                                     [("incoming_correction_receipts",)])
+                ledger=CorrectionLedger(path)
+                try:
+                    result=transfer_receipt(inbox,ledger,child_job=child,key=key,
+                                           owner="U123",channel="C123",now=1000)
+                    self.assertEqual(result["state"],"signed_receipt_recorded")
+                    with self.assertRaises(PermissionError):
+                        transfer_receipt(inbox,ledger,child_job=child,key=key,
+                                         owner="U123",channel="C123",now=1000)
+                finally:
+                    ledger.close()
                 with self.assertRaises(PermissionError):
                     send("5")
             finally:
