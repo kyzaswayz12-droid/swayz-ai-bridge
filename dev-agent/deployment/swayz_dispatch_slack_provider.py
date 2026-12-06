@@ -137,7 +137,8 @@ def development_inputs(approval, policy):
     if new_paths and subprocess.check_output([*git, "ls-tree", profile["base_sha"], "--", *new_paths],
                                               env=env, timeout=10):
         raise PermissionError("Existing editable files must be included in the pinned baseline")
-    return select_development_context(approval, profile, policy["stop_generation"], baseline), baseline
+    context = select_development_context(approval, profile, policy["stop_generation"], baseline)
+    return attach_review_checks(policy, context), baseline
 
 
 def trusted_root_file(path):
@@ -266,6 +267,45 @@ def prepare_snapshot(approval, digest, policy, *, context=None, baseline=None):
     ), development_context=context, baseline_files=baseline)
 
 
+def diagnostic_scope_digest(policy, context):
+    profile = policy["development"]
+    scope = {
+        "repository": profile["repository"],
+        "base_sha": profile["base_sha"],
+        "baseline_files": sorted(profile["baseline_files"]),
+        "source_files": sorted(context["source_files"]),
+        "editable_files": sorted(context["editable_files"]),
+        "image_digest": policy["image_digest"],
+    }
+    return hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def attach_review_checks(policy, context):
+    """Read only protected, exactly scoped observation codes; never raw logs."""
+    import sqlite3
+    from contextlib import closing
+    from agent.development_lesson_memory import LESSONS
+    memory = CLAIMS / "development-observations.sqlite3"
+    if not os.path.lexists(memory):
+        return context
+    try:
+        trusted_root_file(memory)
+        if memory.stat().st_mode & 0o077:
+            raise PermissionError("Private diagnostic memory required")
+        with closing(sqlite3.connect(memory.as_uri()+"?mode=ro", uri=True, timeout=5)) as db:
+            db.execute("PRAGMA query_only=ON")
+            rows = db.execute("SELECT DISTINCT category FROM development_observations WHERE base_sha=? AND scope_sha256=? ORDER BY category",
+                              (policy["development"]["base_sha"], diagnostic_scope_digest(policy, context))).fetchall()
+        checks = [LESSONS[row[0]] for row in rows if row[0] in LESSONS]
+        if checks:
+            enriched = {**context, "review_checks":checks}
+            encode_development_context(enriched)
+            return enriched
+    except (OSError, ValueError, sqlite3.Error):
+        print("DEVELOPMENT_REVIEW_CHECKS_UNAVAILABLE", file=sys.stderr)
+    return context
+
+
 def record_development_diagnostic(approval, policy, context):
     """Called only after verified snapshot admission and attempted execution.
 
@@ -277,15 +317,7 @@ def record_development_diagnostic(approval, policy, context):
         return
     from agent.development_diagnostic_cycle import observe_job
     profile = policy["development"]
-    scope = {
-        "repository": profile["repository"],
-        "base_sha": profile["base_sha"],
-        "baseline_files": sorted(profile["baseline_files"]),
-        "source_files": sorted(context["source_files"]),
-        "editable_files": sorted(context["editable_files"]),
-        "image_digest": policy["image_digest"],
-    }
-    digest = hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    digest = diagnostic_scope_digest(policy, context)
     memory = CLAIMS / "development-observations.sqlite3"
     if os.path.lexists(memory):
         trusted_root_file(memory)
