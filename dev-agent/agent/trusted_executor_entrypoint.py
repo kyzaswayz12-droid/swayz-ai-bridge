@@ -105,6 +105,8 @@ def main(argv=None):
             "state": result.state,
             "cleanup_verified": result.cleanup_verified,
             "docker_executed": result.docker_executed,
+            "exit_code": result.exit_code,
+            "output_sha256": result.output_sha256,
         }, secret)
         persist_terminal(EVIDENCE_ROOT, envelope, secret,
                          job_id=request["job_id"],

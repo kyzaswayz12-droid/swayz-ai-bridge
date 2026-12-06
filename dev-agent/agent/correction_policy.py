@@ -54,7 +54,7 @@ class CorrectionLedger:
     def close(self):
         self.db.close()
 
-    def plan(self, evidence, child_job, *, persist_request=None):
+    def plan(self, evidence, child_job, *, persist_request=None, predecessor_context=None):
         """Consume a slot, never an approval. Child execution needs separate authority."""
         if classify(evidence) != "eligible_for_planning":
             raise PermissionError("Correction evidence is not eligible")
@@ -72,6 +72,42 @@ class CorrectionLedger:
             root, attempt = (prior[0], prior[1]+1) if prior else (parent, 1)
             if attempt > MAX_CORRECTIONS:
                 raise PermissionError("Correction limit reached")
+            if prior is not None:
+                # Enforce lineage inside the same write transaction as the
+                # attempt allocation. A bare planning call cannot continue
+                # a correction chain.
+                import hashlib
+                import json
+                if not isinstance(predecessor_context, dict) or set(predecessor_context) != {
+                        "base_sha","original_context_sha256","failed_proposal_sha256"}:
+                    raise PermissionError("Predecessor context required")
+                tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if not {"correction_requests","correction_receipts","correction_outcomes"} <= tables:
+                    raise PermissionError("Predecessor records missing")
+                row = self.db.execute("""
+                    SELECT r.document,r.request_sha256,a.receipt_sha256,o.document,o.outcome_sha256
+                    FROM correction_requests r JOIN correction_receipts a
+                    ON a.child_job=r.child_job AND a.request_sha256=r.request_sha256
+                    JOIN correction_outcomes o ON o.child_job=r.child_job
+                    WHERE r.child_job=?""", (parent,)).fetchone()
+                if row is None:
+                    raise PermissionError("Predecessor outcome required")
+                request,outcome = json.loads(row[0]),json.loads(row[3])
+                claimed = request.pop("request_sha256")
+                def digest(value):
+                    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),
+                        ensure_ascii=True).encode("ascii")).hexdigest()
+                if (claimed!=row[1] or digest(request)!=row[1] or digest(outcome)!=row[4]
+                        or request["child_job"]!=parent or outcome["child_job"]!=parent
+                        or (request["root_job"],request["attempt"])!=prior
+                        or (outcome["root_job"],outcome["attempt"])!=prior
+                        or outcome["request_sha256"]!=row[1] or outcome["receipt_sha256"]!=row[2]
+                        or outcome["state"]!="failed" or outcome["cleanup_verified"] is not True
+                        or outcome["execution_evidence_sha256"]!=evidence.evidence_sha256
+                        or outcome["corrected_proposal_sha256"]!=predecessor_context["failed_proposal_sha256"]
+                        or request["base_sha"]!=predecessor_context["base_sha"]
+                        or request["original_context_sha256"]!=predecessor_context["original_context_sha256"]):
+                    raise PermissionError("Predecessor lineage mismatch")
             self.db.execute("INSERT INTO correction_plans VALUES(?,?,?,?,?,?)",
                             (root,attempt,parent,child_job,evidence.evidence_sha256,str(RESERVATION_USD)))
             plan = {"root_job":root,"parent_job":parent,"child_job":child_job,

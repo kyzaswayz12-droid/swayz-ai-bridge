@@ -20,23 +20,19 @@ class CorrectionPolicyTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)/"plans.sqlite"
 
-    def test_three_attempts_persist_across_reopen(self):
-        for n in range(1,4):
-            ledger = CorrectionLedger(self.path)
-            try:
-                result = ledger.plan(evidence(n), job(n+1))
-                self.assertEqual(result["root_job"], job(1))
-                self.assertEqual(result["attempt"], n)
-                self.assertEqual(result["reservation_usd"], "0.05")
-                self.assertFalse(result["execution_authorised"])
-                self.assertEqual(result["provider_calls"], 0)
-                self.assertEqual(result["state"], "awaiting_fresh_approval")
-            finally:
-                ledger.close()
+    def test_bare_planning_cannot_continue_after_restart(self):
+        ledger = CorrectionLedger(self.path)
+        try:
+            result = ledger.plan(evidence(1), job(2))
+            self.assertEqual(result["attempt"],1)
+            self.assertFalse(result["execution_authorised"])
+        finally:
+            ledger.close()
         ledger = CorrectionLedger(self.path)
         self.addCleanup(ledger.close)
-        with self.assertRaisesRegex(PermissionError, "limit"):
-            ledger.plan(evidence(4), job(5))
+        with self.assertRaises(PermissionError):
+            ledger.plan(evidence(2), job(3))
+        self.assertEqual(ledger.db.execute("SELECT COUNT(*) FROM correction_plans").fetchone()[0],1)
 
     def test_blocked_evidence_and_unknown_category(self):
         ledger = CorrectionLedger(self.path)

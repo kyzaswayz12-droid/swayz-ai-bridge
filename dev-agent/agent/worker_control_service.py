@@ -7,7 +7,7 @@ from .emergency_stop import EmergencyStop
 from .worker_journal import WorkerJournal
 from pathlib import Path
 from .slack_approval import SlackApprovalStore
-from .slack_provider_status import read_failure, read_failure_detail, read_review_patch
+from .slack_provider_status import read_failure, read_failure_detail, read_review_patch, read_authenticated_terminal
 
 
 class WorkerControlService:
@@ -27,9 +27,11 @@ class WorkerControlService:
         self.correction_key = key
         if correction_db is not None:
             path = Path(correction_db)
+            import os
             if (self.approvals is None or not path.is_absolute() or path.resolve() != path
-                    or not path.is_file() or path.stat().st_mode & 0o077):
-                raise PermissionError("Private pre-provisioned correction ledger and pinned owner required")
+                    or not path.is_file() or path.stat().st_mode & 0o077
+                    or path.stat().st_uid != os.geteuid()):
+                raise PermissionError("Private service-owned receipt inbox and pinned owner required")
             self.correction_db = path
         self.auth = ControlAuthenticator(replay_path, key)
         self.stop = EmergencyStop(stop_path)
@@ -58,8 +60,8 @@ class WorkerControlService:
             import hmac
             import json
             import time
-            from .correction_policy import CorrectionLedger
-            from .signed_correction_approval import DOMAIN, accept_receipt
+            from .correction_receipt_inbox import record_incoming_receipt
+            from .signed_correction_approval import DOMAIN
             a = request["approval"]
             # Translate only authenticated bridge fields into the distinct
             # correction receipt domain. No task or execution command accepted.
@@ -70,13 +72,10 @@ class WorkerControlService:
                         "max_usd_cents":a["max_usd_cents"]}
             body = json.dumps(document,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")
             sig = hmac.new(self.correction_key,DOMAIN+body,hashlib.sha256).hexdigest()
-            ledger = CorrectionLedger(self.correction_db)
-            try:
-                result = accept_receipt(ledger,body,sig,key=self.correction_key,
-                    owner=self.correction_owner,channel=self.correction_channel,
+            result = record_incoming_receipt(self.correction_db,body,sig,
+                    key=self.correction_key,owner=self.correction_owner,
+                    channel=self.correction_channel,
                     now=int(time.time()) if now is None else int(now))
-            finally:
-                ledger.close()
             return {"action":action,"job_id":request["job_id"],**result}
         if action in ("approve_label_validator", "approve_development"):
             store = self.development_approvals if action == "approve_development" else self.approvals
@@ -137,6 +136,10 @@ class WorkerControlService:
                 exit_code = record[1]
                 code = f"exit_{exit_code}" if type(exit_code) is int and 0 <= exit_code <= 255 else state
                 result["failure_detail"] = {"stage": "offline_execution", "code": code}
+            if record is not None and state in ("failed", "blocked") and request["job_id"].startswith("slack-"):
+                terminal = read_authenticated_terminal(request["job_id"])
+                if terminal is not None and terminal["state"] == state:
+                    result["cleanup_verified"] = terminal["cleanup_verified"]
             # The supervised worker records a pass with exit code 0 only after cleanup.
             if record is not None and record[:2] == ("passed", 0):
                 result["cleanup_verified"] = True

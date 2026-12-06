@@ -16,7 +16,7 @@ class SlackCorrectionDispatchTests(unittest.TestCase):
         settings=SimpleNamespace(allowed_channel="C123",allowed_users={"U123"})
         client=Mock()
         client.request.return_value={"action":"approve_correction","job_id":child,
-              "request_sha256":digest,"state":"signed_receipt_recorded","execution_authorised":False}
+              "request_sha256":digest,"state":"receipt_pending_privileged_verification","execution_authorised":False}
         def dispatch(flag):
             with patch.dict("os.environ",{"SWAYZ_SLACK_CORRECTION_INTAKE_ENABLED":flag}):
                 return dispatch_bridge_control({"type":"event_callback","event":event},

@@ -54,4 +54,6 @@ def prepare_correction_request(ledger, *, evidence, child_job, base_sha,
         result = {**request,"request_sha256":hashlib.sha256(canonical.encode("ascii")).hexdigest()}
         db.execute("INSERT INTO correction_requests VALUES(?,?,?)", (result["child_job"],result["request_sha256"],json.dumps(result,sort_keys=True,separators=(",",":"),ensure_ascii=True)))
         return result
-    return ledger.plan(evidence,child_job,persist_request=persist)
+    return ledger.plan(evidence,child_job,persist_request=persist,predecessor_context={
+        "base_sha":base_sha,"original_context_sha256":hashlib.sha256(encoded.encode("ascii")).hexdigest(),
+        "failed_proposal_sha256":failed_proposal_sha256})
