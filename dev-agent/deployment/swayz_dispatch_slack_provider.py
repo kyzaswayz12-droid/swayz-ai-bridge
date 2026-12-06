@@ -266,6 +266,39 @@ def prepare_snapshot(approval, digest, policy, *, context=None, baseline=None):
     ), development_context=context, baseline_files=baseline)
 
 
+def record_development_diagnostic(approval, policy, context):
+    """Called only after verified snapshot admission and attempted execution.
+
+    Scope comes from the authenticated dispatch, not model output. Journal
+    diagnostics remain unverified hints and cannot grant another attempt.
+    The private claims directory is protected by the root dispatcher lock.
+    """
+    if context is None or approval.task is None:
+        return
+    from agent.development_diagnostic_cycle import observe_job
+    profile = policy["development"]
+    scope = {
+        "repository": profile["repository"],
+        "base_sha": profile["base_sha"],
+        "baseline_files": sorted(profile["baseline_files"]),
+        "source_files": sorted(context["source_files"]),
+        "editable_files": sorted(context["editable_files"]),
+        "image_digest": policy["image_digest"],
+    }
+    digest = hashlib.sha256(json.dumps(scope, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    memory = CLAIMS / "development-observations.sqlite3"
+    if os.path.lexists(memory):
+        trusted_root_file(memory)
+        if memory.stat().st_mode & 0o077:
+            raise PermissionError("Private diagnostic memory required")
+    old_mask = os.umask(0o077)
+    try:
+        return observe_job(JOURNAL, memory, job_id=approval.slack_job,
+                           base_sha=profile["base_sha"], scope_sha256=digest)
+    finally:
+        os.umask(old_mask)
+
+
 def execute_snapshot(approval, prepared, policy, *, context=None):
     if read_policy() != policy:
         raise PermissionError("Dispatcher policy changed")
@@ -299,13 +332,21 @@ def execute_snapshot(approval, prepared, policy, *, context=None):
     verify_snapshot_before_execution(str(snapshot), expected)
     with issue_offline_permit(STOP, job_id=job, manifest=manifest, generation=policy["stop_generation"]):
         admit_held_task(job, scoped_manifest=manifest)
-        return run_one_supervised_handoff(
-            job_id=job, commit_sha=base_sha, manifest_sha256=manifest,
-            snapshot=str(snapshot), snapshot_root=str(SNAPSHOT_ROOT), expected_hashes=expected,
-            image_digest=policy["image_digest"], approved_images=approved_images,
-            queue_db=QUEUE, job_db=JOBS, journal_db=JOURNAL, stop_db=STOP,
-            signing_key_file=KEY, request_directory=INBOX, scoped=True,
-        )
+        try:
+            return run_one_supervised_handoff(
+                job_id=job, commit_sha=base_sha, manifest_sha256=manifest,
+                snapshot=str(snapshot), snapshot_root=str(SNAPSHOT_ROOT), expected_hashes=expected,
+                image_digest=policy["image_digest"], approved_images=approved_images,
+                queue_db=QUEUE, job_db=JOBS, journal_db=JOURNAL, stop_db=STOP,
+                signing_key_file=KEY, request_directory=INBOX, scoped=True,
+            )
+        finally:
+            # Diagnostics cannot change the original execution outcome or
+            # trigger another provider call. Never log raw exception text.
+            try:
+                record_development_diagnostic(approval, policy, context)
+            except Exception:
+                print("DEVELOPMENT_DIAGNOSTIC_UNAVAILABLE", file=sys.stderr)
 
 
 def main():
