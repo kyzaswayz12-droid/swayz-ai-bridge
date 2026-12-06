@@ -5,6 +5,7 @@ No plan, budget, provider grant or execution authority is stored here.
 import hashlib
 import hmac
 import json
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -47,10 +48,18 @@ def record_incoming_receipt(path,raw,signature,*,key,owner,channel,now):
 def transfer_receipt(path,ledger,*,child_job,key,owner,channel,now):
     """Root dispatcher must call with independently selected protected ledger."""
     p=Path(path)
+    if os.geteuid()!=0:
+        raise PermissionError("Privileged receipt transfer required")
     if not p.is_absolute() or p.resolve()!=p or not p.is_file():
         raise PermissionError("Receipt inbox unavailable")
-    if Path(ledger.db.execute("PRAGMA database_list").fetchone()[2]).resolve()==p:
-        raise PermissionError("Planning and intake storage must differ")
+    target=Path(ledger.db.execute("PRAGMA database_list").fetchone()[2])
+    if not target.is_absolute() or target.resolve()!=target or target.samefile(p):
+        raise PermissionError("Separate protected planning storage required")
+    if target.stat().st_uid!=0 or target.stat().st_mode & 0o077:
+        raise PermissionError("Private root-owned planning ledger required")
+    for parent in target.parents:
+        if parent.stat().st_uid!=0 or parent.stat().st_mode & 0o022:
+            raise PermissionError("Unprotected planning directory")
     with closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
         db.execute("PRAGMA query_only=ON")
         row=db.execute("SELECT raw,signature FROM incoming_correction_receipts WHERE child_job=?",(child_job,)).fetchone()
