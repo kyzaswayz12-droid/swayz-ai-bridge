@@ -157,6 +157,11 @@ def command_failure(stage, stderr):
     if http_error:
         provider = {"openai": "openai", "anthropic": "claude"}.get(http_error[2], stage)
         return ProviderCommandFailure(provider, "http_" + http_error[1])
+    transport_error = re.fullmatch(r"RuntimeError: Provider (timeout|network error) \((openai|anthropic)\)", last_line)
+    if transport_error:
+        provider = {"openai": "openai", "anthropic": "claude"}[transport_error[2]]
+        code = {"timeout": "timeout", "network error": "network_error"}[transport_error[1]]
+        return ProviderCommandFailure(provider, code)
     if last_line in ("PermissionError: Incomplete privileged proof", "PermissionError: Invalid signed stop proof"):
         return ProviderCommandFailure(stage, "stop_proof_rejected")
     if last_line in ("PermissionError: Invalid OpenAI proposal", "ValueError: Invalid OpenAI response"):
