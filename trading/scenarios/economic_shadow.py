@@ -2,6 +2,8 @@
 import argparse
 import json
 import math
+import time
+from contextlib import closing
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
@@ -21,7 +23,7 @@ def repriced_net(gross_bps, buy_fee_bps, sell_fee_bps):
                     (1 + buy_fee_bps / 10000) - 1)
 
 
-def study(db, cutoff):
+def study(db):
     """Descriptive comparisons only; overlapping rows are not independent."""
     groups = defaultdict(lambda: dict(settled=0, priced=0, excluded=0,
                                       original_net_sum=0., cost_reversed=0,
@@ -31,7 +33,7 @@ def study(db, cutoff):
                                              for f in RATE_CASES}))
     rows = db.execute("""SELECT t.sid,t.venue,t.quantity,t.entry,t.due,t.fee,l.detail
         FROM trade_lessons l JOIN trials t USING(seq)
-        WHERE l.detail IS NOT NULL AND t.due<=? ORDER BY t.due,t.seq""", (cutoff,))
+        WHERE l.detail IS NOT NULL ORDER BY t.due,t.seq""")
     for sid, venue, quantity, entry, due, fee, raw in rows:
         detail = json.loads(raw)
         for action in ("enter", "delay"):
@@ -66,22 +68,27 @@ def study(db, cutoff):
     for key, cell in sorted(groups.items()):
         result.append(dict(zip(("scenario", "venue", "quantity", "registered_duration_seconds",
                                 "action", "original_per_side_fee_bps"), key), **cell))
-    return dict(cutoff_due_utc_epoch=cutoff, groups=result,
+    return dict(mode="current_snapshot_descriptive_only", training_eligible=False, groups=result,
                 caveats=["Same executable entry and exit prices; fees only change.",
                          "Per-side fee cases are hypothetical and not account entitlements.",
                          "No maker fills, turnover tiers, portfolio P&L or independent samples inferred.",
-                         "Due cutoff is not a historical as-of settlement timestamp.",
+                         "Lesson finalisation timestamps are unavailable; historical as-of replay and training are prohibited.",
                          "Incomplete or unattributed trades excluded from priced results."])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
-    parser.add_argument("--cutoff", type=int, required=True)
     args = parser.parse_args()
-    with sqlite3.connect(args.database.resolve().as_uri()+"?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(args.database.resolve().as_uri()+"?mode=ro", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
-        print(json.dumps(study(db, args.cutoff), allow_nan=False, indent=2))
+        db.execute("BEGIN")
+        # Establish a consistent SQLite read snapshot before recording observation time.
+        db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        observed_at = int(time.time())
+        report = study(db)
+        report["snapshot_observed_at_utc_epoch"] = observed_at
+        print(json.dumps(report, allow_nan=False, indent=2))
 
 
 if __name__ == "__main__":
