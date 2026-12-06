@@ -5,6 +5,7 @@ admit the job, and open a supervised execution window. This adapter cannot
 sign jobs, release the emergency stop, or start unattended execution.
 """
 import json
+import hashlib
 import re
 import subprocess
 from pathlib import Path
@@ -61,6 +62,28 @@ def run_prepared_generated_job(*, job_id, snapshot, snapshot_root,
         record = journal.status(job_id)
     finally:
         journal.close()
+    if request.get("scoped") is True:
+        # The executor's private, authenticated evidence is the source of
+        # cleanup facts. Never expose the signing key to the control service.
+        from .durable_terminal_evidence import ROOT, read_terminal
+        from .slack_provider_status import publish_authenticated_terminal
+        identity = {"job_id":job_id,
+                    "manifest_sha256":request["expected_manifest"],
+                    "commit_sha":request["expected_commit_sha"],
+                    "image_digest":request["image_digest"],
+                    "request_sha256":hashlib.sha256(json.dumps(request,sort_keys=True,
+                        separators=(",",":"),ensure_ascii=True).encode("ascii")).hexdigest()}
+        try:
+            terminal = read_terminal(ROOT, key.read_bytes(), **identity)
+            if record is None or record[0] != terminal["state"]:
+                raise PermissionError("Terminal and journal disagree")
+            if job_id.startswith("slack-"):
+                publish_authenticated_terminal(job_id, terminal)
+        except (OSError, ValueError, PermissionError):
+            # Missing or inconsistent evidence cannot become a pass.
+            return {"state":"blocked","cleanup_verified":False}
+        return {"state":terminal["state"] if result.returncode != 0 or terminal["state"] == "passed" else "blocked",
+                "cleanup_verified":terminal["cleanup_verified"]} if terminal["state"] != "passed" or result.returncode == 0 else {"state":"blocked","cleanup_verified":False}
     passed = result.returncode == 0 and record is not None and record[0] == "passed"
     return {"state": "passed" if passed else "blocked",
             "cleanup_verified": passed}
