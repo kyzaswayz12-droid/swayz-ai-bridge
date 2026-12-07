@@ -13,7 +13,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from datetime import datetime,timezone
-from urllib.request import Request,build_opener,HTTPRedirectHandler
+from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler
 from .release_authority import REPOSITORY,verify_admission,canonical
 
 API="https://api.github.com/repos/"+REPOSITORY
@@ -31,23 +31,24 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class GitHubReleaseReader:
-    """Fixed repository API only. Artifact bytes arrive through a separate
-    unprivileged spool; no bearer token is forwarded to redirected hosts.
-    """
+    """Fixed repository API only; no bearer token forwarded to redirects."""
     def __init__(self,token):
         if not isinstance(token,str) or not token or len(token)>1024 or any(c.isspace() for c in token):
             raise ValueError("Read-only GitHub credential required")
         self.token=token
-        self.opener=build_opener(NoRedirect())
+        self.opener=build_opener(ProxyHandler({}),NoRedirect())
 
     def get_json(self,path):
-        if not re.fullmatch(r"/actions/runs/[0-9]+(?:/jobs\?per_page=100)?",path):
+        if not (re.fullmatch(r"/actions/runs/[0-9]+(?:/jobs\?per_page=100)?",path)
+                or re.fullmatch(r"/git/(?:commits|blobs)/[a-f0-9]{40}",path)
+                or re.fullmatch(r"/git/trees/[a-f0-9]{40}\?recursive=1",path)):
             raise PermissionError("Unapproved GitHub API route")
         req=Request(API+path,headers={"Authorization":"Bearer "+self.token,
             "Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"})
         with self.opener.open(req,timeout=15) as response:
-            data=response.read(2*1024*1024+1)
-        if len(data)>2*1024*1024:
+            limit=8*1024*1024
+            data=response.read(limit+1)
+        if len(data)>limit:
             raise ValueError("GitHub response too large")
         return json.loads(data)
 
