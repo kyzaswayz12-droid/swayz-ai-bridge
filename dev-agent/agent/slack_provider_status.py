@@ -134,3 +134,74 @@ def read_review_patch(job_id):
             or hashlib.sha256(patch.encode("utf-8")).hexdigest() != result.get("patch_sha256")):
         raise ValueError("Invalid stored review patch")
     return {"base_sha": base, "patch": patch}
+
+
+def publish_authenticated_terminal(job_id, terminal):
+    """Root-published public summary; no raw logs or signing keys."""
+    if (terminal.get("job_id") != job_id
+            or terminal.get("host_signature_verified") is not True
+            or terminal.get("state") not in ("passed", "failed", "blocked")
+            or type(terminal.get("cleanup_verified")) is not bool):
+        raise PermissionError("Authenticated terminal evidence required")
+    path = _status_path(job_id).with_suffix(".terminal.json")
+    _publish_once(path.parent, path.name, {
+        "job_id": job_id, "state": terminal["state"],
+        "cleanup_verified": terminal["cleanup_verified"],
+    }, mode=0o644)
+
+
+def read_authenticated_terminal(job_id):
+    try:
+        raw = _read_status_file(_status_path(job_id).with_suffix(".terminal.json"), 256)
+        if raw is None:
+            return None
+        value = json.loads(raw)
+        if (not isinstance(value, dict)
+                or set(value) != {"job_id", "state", "cleanup_verified"}
+                or value["job_id"] != job_id
+                or value["state"] not in ("passed", "failed", "blocked")
+                or type(value["cleanup_verified"]) is not bool):
+            return None
+        return value
+    except (OSError, ValueError, PermissionError):
+        return None
+
+
+def publish_correction_outcome(job_id, *, state, cleanup_verified=False, tested=None):
+    """Publish final correction status only after privileged outcome verification."""
+    if os.geteuid()!=0 or state not in ("passed","failed","blocked",*FAILURES):
+        raise PermissionError("Root correction outcome required")
+    if type(cleanup_verified) is not bool:
+        raise ValueError("Explicit cleanup state required")
+    if state in ("passed","failed"):
+        expected="authenticated_test_pass_candidate" if state=="passed" else "authenticated_test_failure"
+        if (not isinstance(tested,dict) or tested.get("child_job")!=job_id
+                or tested.get("state")!=expected or cleanup_verified is not True
+                or tested.get("semantic_fix_verified") is not False
+                or not re.fullmatch(r"[a-f0-9]{64}",tested.get("terminal_sha256",""))):
+            raise PermissionError("Verified tested snapshot required")
+        terminal=read_authenticated_terminal(job_id)
+        if terminal is None or terminal["state"]!=state or terminal["cleanup_verified"] is not True:
+            raise PermissionError("Authenticated terminal summary required")
+    elif cleanup_verified:
+        raise PermissionError("Unverified correction cannot certify cleanup")
+    path=_status_path(job_id).with_suffix(".correction.json")
+    _publish_once(path.parent,path.name,{"state":state,"correction":True,
+        "cleanup_verified":cleanup_verified,"verified_fix":False},mode=0o644)
+
+
+def read_correction_outcome(job_id):
+    try:
+        raw=_read_status_file(_status_path(job_id).with_suffix(".correction.json"),256)
+        if raw is None:
+            return None
+        value=json.loads(raw)
+        if (not isinstance(value,dict) or set(value)!={"state","correction","cleanup_verified","verified_fix"}
+                or value["state"] not in ("passed","failed","blocked",*FAILURES)
+                or value["correction"] is not True or value["verified_fix"] is not False
+                or type(value["cleanup_verified"]) is not bool
+                or (value["state"] in ("passed","failed"))!=value["cleanup_verified"]):
+            return None
+        return value
+    except (OSError,ValueError,PermissionError):
+        return None

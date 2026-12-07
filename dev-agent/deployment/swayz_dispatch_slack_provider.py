@@ -18,7 +18,7 @@ from agent.development_provider_context import (
     DevelopmentContextTooLarge, context_digest, encode_development_context, validate_development_paths,
 )
 from agent.protected_admission_writer import require_engaged_stop
-from agent.slack_provider_dispatch import ProviderCommandFailure, dispatch_once, find_approval
+from agent.slack_provider_dispatch import ProviderCommandFailure, ProviderDispatch, dispatch_once, find_approval
 from agent.slack_provider_status import FAILURES, publish_failure
 from agent.one_shot_activation import run_one_supervised_handoff
 from agent.slack_offline_permit import assert_slack_armed, issue_offline_permit
@@ -28,6 +28,8 @@ from deployment.swayz_prepare_reviewed_provider_job import HELD_DB, METADATA_ROO
 
 
 POLICY = Path("/etc/swayz-collaboration/slack-provider-dispatch.json")
+CORRECTION_PREFLIGHT = Path("/etc/swayz-collaboration/correction-preflight.json")
+CORRECTION_INBOX = Path("/var/lib/swayzcontrol/state/correction-receipts.db")
 CLAIMS = Path("/opt/swayz/activation-stage/slack-provider-claims")
 PROVIDER_ROOT = Path("/opt/swayz/provider-only")
 PROOF = "swayz-provider-stop-proof.service"
@@ -106,8 +108,7 @@ def select_development_context(approval, profile, stop_generation, baseline):
     return context
 
 
-def development_inputs(approval, policy):
-    profile = policy["development"]
+def load_development_baseline(profile):
     repo = Path(profile["repository"])
     if repo.resolve() != repo or not repo.is_dir():
         raise PermissionError("Protected repository checkout is required")
@@ -137,6 +138,12 @@ def development_inputs(approval, policy):
     if new_paths and subprocess.check_output([*git, "ls-tree", profile["base_sha"], "--", *new_paths],
                                               env=env, timeout=10):
         raise PermissionError("Existing editable files must be included in the pinned baseline")
+    return baseline
+
+
+def development_inputs(approval, policy):
+    profile = policy["development"]
+    baseline=load_development_baseline(profile)
     context = select_development_context(approval, profile, policy["stop_generation"], baseline)
     return attach_review_checks(policy, context), baseline
 
@@ -208,6 +215,8 @@ def provider_command(args, confirmation, *, timeout, context=None):
 
 
 def run_provider(approval, policy, *, context=None):
+    if context is not None and "correction" in context:
+        raise PermissionError("Correction requires dedicated admission; ordinary grant route forbidden")
     if read_policy() != policy or time.time() > approval.expires_at:
         raise PermissionError("Dispatcher disabled or Slack approval expired")
     job = approval.provider_job
@@ -242,6 +251,47 @@ def run_provider(approval, policy, *, context=None):
                                 "AUTHORISE PAID GPT CLAUDE " + job, timeout=150, context=context)
     finally:
         subprocess.run([SYSTEMCTL, "stop", PROOF], timeout=20, check=True)
+
+
+def run_correction_handoff(approval, policy, *, context, baseline, issue_grant,
+                           run_signed_worker, prepare_reviewed, execute_reviewed):
+    """Shared correction orchestration; never called by the preflight route.
+
+    Production adapters must be privileged, pinned and independently approved.
+    The ordinary dispatcher cannot reach this function through Slack input.
+    """
+    if ("correction" not in context or approval.task!=context["description"]
+            or context["receipt_sha256"]!=approval.receipt_sha256
+            or context["stop_generation"]!=policy["stop_generation"]
+            or not re.fullmatch(r"swayzprovider[0-9]{8}c[a-f0-9]{24}",approval.provider_job)
+            or approval.provider_job[-24:]!=approval.slack_job[-24:]
+            or not isinstance(baseline,dict)
+            or set(baseline)!=set(policy["development"]["baseline_files"])
+            or not set(context["editable_files"])<=set(policy["development"]["editable_files"])
+            or any(baseline.get(path)!=code.encode("utf-8") for path,code in context["source_files"].items())):
+        raise PermissionError("Correction handoff scope mismatch")
+    encode_development_context(context)
+    def guard():
+        if read_policy()!=policy or time.time()>approval.expires_at:
+            raise PermissionError("Correction approval expired or policy changed")
+        require_engaged_stop()
+        assert_slack_armed(STOP,policy["stop_generation"])
+    def provider(selected):
+        guard()
+        issued=issue_grant(selected,context)
+        if (issued.get("state"),issued.get("job_id"),issued.get("provider_calls"))!=("grant_published",selected.provider_job,0):
+            raise PermissionError("Correction grant not confirmed")
+        guard()
+        return run_signed_worker(selected,context)
+    def snapshot(selected,fingerprint):
+        guard()
+        return prepare_reviewed(selected,fingerprint,context,baseline)
+    def execute(selected,prepared):
+        guard()
+        return execute_reviewed(selected,prepared,context)
+    guard()
+    return dispatch_once(approval,claims=CLAIMS,run_provider=provider,
+        prepare_reviewed=snapshot,execute_reviewed=execute)
 
 
 def prepare_snapshot(approval, digest, policy, *, context=None, baseline=None):
@@ -381,6 +431,149 @@ def execute_snapshot(approval, prepared, policy, *, context=None):
                 print("DEVELOPMENT_DIAGNOSTIC_UNAVAILABLE", file=sys.stderr)
 
 
+def publish_tested_correction(approval, *, request, original_context, corrective_context, baseline):
+    """Read protected execution artifacts, verify and publish a correction result."""
+    from deployment.swayz_prepare_correction import read_document,private_file,ROOT,PLANS
+    from agent.verified_correction_retention import verify_tested_outcome,digest
+    from agent.authenticated_failure_record import collect_failure
+    from agent.correction_outcomes import CorrectionOutcome,record_outcome
+    from agent.correction_policy import CorrectionLedger
+    from agent.slack_provider_status import publish_correction_outcome
+    import sqlite3
+    from contextlib import closing
+    child=approval.slack_job
+    if os.geteuid()!=0 or not re.fullmatch(r"slack-[a-f0-9]{24}",child):
+        raise PermissionError("Root correction verification required")
+    proposal=read_document(METADATA_ROOT/(child+".proposal.json"))
+    manifest=read_document(METADATA_ROOT/(child+".manifest.json"))
+    stored_context=read_document(METADATA_ROOT/(child+".context.json"))
+    if stored_context!=corrective_context or manifest["provider_job"]!=approval.provider_job:
+        raise PermissionError("Stored correction identity mismatch")
+    execution=read_document(ROOT/"requests"/(child+".json"))
+    terminal=read_document(ROOT/(child+".terminal.json"),8192)
+    key=private_file(Path(KEY),4096)
+    tested=verify_tested_outcome(request=request,original_context=original_context,
+        corrective_context=corrective_context,proposal=proposal,baseline=baseline,
+        manifest=manifest,executor_request=execution,terminal_envelope=terminal,
+        executor_key=key,receipt_sha256=approval.receipt_sha256)
+    identity={"job_id":child,"manifest_sha256":digest(manifest),
+              "commit_sha":request["base_sha"],"image_digest":execution["image_digest"],
+              "request_sha256":digest(execution)}
+    with closing(sqlite3.connect(Path(JOURNAL).as_uri()+"?mode=ro",uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
+        record=db.execute("SELECT state,exit_code,result_excerpt FROM worker_jobs WHERE job_id=?",(child,)).fetchone()
+    evidence=collect_failure(terminal,key,identity=identity,journal_record=record)
+    if evidence["diagnostic_output_authenticated"] is not True:
+        raise PermissionError("Signed diagnostic output required")
+    private_file(PLANS,16*1024*1024)
+    ledger=CorrectionLedger(PLANS)
+    try:
+        record_outcome(ledger,CorrectionOutcome(child,request["request_sha256"],
+            approval.receipt_sha256,tested["proposal_sha256"],tested["terminal_sha256"],
+            evidence["state"],evidence["exit_code"],evidence["cleanup_verified"]))
+    finally:
+        ledger.close()
+    publish_correction_outcome(child,state=evidence["state"],
+                               cleanup_verified=evidence["cleanup_verified"],tested=tested)
+    return {"state":evidence["state"],"cleanup_verified":evidence["cleanup_verified"]}
+
+
+def execute_activated_correction(policy):
+    """Called only under the ordinary root dispatcher lock."""
+    from deployment.swayz_prepare_correction import (
+        ACTIVATION,read_document,require_activation,_prepare_approved,admit_approved)
+    from agent.correction_policy import JOB
+    from agent.slack_provider_status import publish_correction_outcome,read_correction_outcome
+    if not os.path.lexists(ACTIVATION):
+        return None
+    gate=read_document(ACTIVATION,4096)
+    child=gate.get("child_job")
+    if not isinstance(child,str) or not JOB.fullmatch(child):
+        raise PermissionError("Invalid correction activation")
+    now=datetime.now(timezone.utc)
+    require_activation(child,gate["request_sha256"],policy,now)
+    if os.path.lexists(CLAIMS/(child+".claim.json")):
+        raise PermissionError("Correction already claimed; reconcile without retry")
+    prepared=_prepare_approved(child,policy=policy,inbox=CORRECTION_INBOX,now=now)
+    if prepared["request_sha256"]!=gate["request_sha256"]:
+        raise PermissionError("Activated correction request differs")
+    context=prepared["context"]
+    baseline=load_development_baseline(policy["development"])
+    approval=ProviderDispatch(child,prepared["provider_job"],prepared["receipt_sha256"],
+                              min(prepared["expires_at"],gate["expires_at"]),context["description"])
+    worker=trusted_root_file(PROVIDER_ROOT/"deployment/swayz_provider_worker_one_shot.py")
+    if hashlib.sha256(worker.read_bytes()).hexdigest()!=policy["worker_script_sha256"]:
+        raise PermissionError("Provider worker release changed")
+    def guard():
+        require_activation(child,prepared["request_sha256"],policy,datetime.now(timezone.utc))
+    def issue(selected,exact_context):
+        guard()
+        return admit_approved(child,policy=policy,inbox=CORRECTION_INBOX,
+                              now=datetime.now(timezone.utc),expected=prepared)
+    def provider(selected,exact_context):
+        guard()
+        active=subprocess.run([SYSTEMCTL,"is-active","--quiet",PROOF],timeout=10,check=False)
+        if active.returncode!=3:
+            raise PermissionError("Provider proof service must be inactive")
+        try:
+            subprocess.run([SYSTEMCTL,"start",PROOF],timeout=20,check=True)
+            guard()
+            return provider_command([RUNUSER,"-u","swayzdev","--",PYTHON,"-B",str(worker),
+                "--job",selected.provider_job,"--base-sha",policy["development"]["base_sha"],
+                "--development","--execute-paid"],"AUTHORISE PAID GPT CLAUDE "+selected.provider_job,
+                timeout=150,context=exact_context)
+        finally:
+            subprocess.run([SYSTEMCTL,"stop",PROOF],timeout=20,check=True)
+    def snapshot(selected,fingerprint,exact_context,pinned_baseline):
+        guard()
+        return prepare_snapshot(selected,fingerprint,policy,context=exact_context,baseline=pinned_baseline)
+    def execute(selected,reviewed,exact_context):
+        guard()
+        result=execute_snapshot(selected,reviewed,policy,context=exact_context)
+        if result.get("state") not in ("passed","failed") or result.get("cleanup_verified") is not True:
+            raise PermissionError("Completed authenticated retest required")
+        verified=publish_tested_correction(selected,request=prepared["request"],
+            original_context=prepared["original_context"],corrective_context=exact_context,baseline=baseline)
+        if verified!=result:
+            raise PermissionError("Retest result differs from protected evidence")
+        return verified
+    try:
+        return run_correction_handoff(approval,policy,context=context,baseline=baseline,
+            issue_grant=issue,run_signed_worker=provider,prepare_reviewed=snapshot,execute_reviewed=execute)
+    finally:
+        result_path=CLAIMS/(child+".result.json")
+        if result_path.is_file() and read_correction_outcome(child) is None:
+            result=protected_json(result_path)
+            if result["state"] in FAILURES:
+                publish_correction_outcome(child,state=result["state"])
+
+
+def inspect_pending_correction(policy):
+    """Optional root-owned preflight route, no provider or executor calls.
+
+    The separate configuration pins one child. It does not arm paid work.
+    Existing ordinary dispatch is unchanged when the file is absent.
+    """
+    if not os.path.lexists(CORRECTION_PREFLIGHT):
+        return None
+    from deployment.swayz_prepare_correction import inspect_approved,read_document
+    from agent.correction_policy import JOB
+    configuration=read_document(CORRECTION_PREFLIGHT,4096)
+    if (set(configuration)!={"child_job","mode"}
+            or configuration["mode"]!="preflight_only"
+            or not isinstance(configuration["child_job"],str)
+            or not JOB.fullmatch(configuration["child_job"])):
+        raise PermissionError("Invalid correction preflight policy")
+    if "development" not in policy or read_policy()!=policy:
+        raise PermissionError("Correction development policy unavailable")
+    child=configuration["child_job"]
+    result=inspect_approved(child,policy=policy,inbox=CORRECTION_INBOX,now=datetime.now(timezone.utc))
+    if (result.get("child_job")!=child or result.get("state")!="verified_approval_preflight_only"
+            or result.get("execution_authorised") is not False or result.get("provider_calls")!=0):
+        raise PermissionError("Correction preflight not confirmed")
+    return result
+
+
 def main():
     if os.geteuid() != 0:
         raise PermissionError("Root-controlled dispatcher required")
@@ -397,6 +590,14 @@ def main():
     fd = os.open(CLAIMS / ".dispatch.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     with os.fdopen(fd, "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        correction = execute_activated_correction(policy)
+        if correction is not None:
+            print(json.dumps(correction,sort_keys=True))
+            return
+        correction = inspect_pending_correction(policy)
+        if correction is not None:
+            print(json.dumps(correction,sort_keys=True))
+            return
         approval = find_approval(policy["approval_db"], key=key, owner=policy["owner"],
                                  channel=policy["channel"], claims=CLAIMS, now=int(time.time()),
                                  armed_at=policy["armed_at"])

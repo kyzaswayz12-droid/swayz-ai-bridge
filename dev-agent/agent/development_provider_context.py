@@ -28,7 +28,7 @@ def validate_development_paths(paths):
 
 
 def encode_development_context(context):
-    if not isinstance(context, dict) or set(context) not in (_FIELDS, _FIELDS | {"review_checks"}):
+    if not isinstance(context, dict) or not _FIELDS <= set(context) or set(context) - (_FIELDS | {"review_checks", "correction"}):
         raise ValueError("Invalid development context schema")
     task = context["description"]
     receipt = context["receipt_sha256"]
@@ -48,6 +48,20 @@ def encode_development_context(context):
                 or any(not isinstance(c, str) or c not in LESSONS.values() for c in checks)
                 or len(set(checks)) != len(checks)):
             raise ValueError("Invalid advisory review checks")
+    if "correction" in context:
+        correction = context["correction"]
+        fields = {"request_sha256","failed_proposal_sha256","failure_evidence_sha256",
+                  "failure_category","failed_files"}
+        if (not isinstance(correction,dict) or set(correction)!=fields
+                or any(not isinstance(correction[k],str) or not SHA64.fullmatch(correction[k])
+                       for k in fields - {"failure_category","failed_files"})
+                or correction["failure_category"]!="test_assertion_failure"
+                or not isinstance(correction["failed_files"],dict)
+                or not 1<=len(correction["failed_files"])<=12
+                or any(not isinstance(v,str) for v in correction["failed_files"].values())
+                or not set(correction["failed_files"]) <= set(editable)):
+            raise ValueError("Invalid corrective context")
+        validate_development_paths(correction["failed_files"])
     validate_development_paths(sources)
     validate_development_paths(editable)
     if len(set(editable)) != len(editable):
