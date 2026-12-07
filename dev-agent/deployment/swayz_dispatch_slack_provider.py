@@ -28,6 +28,8 @@ from deployment.swayz_prepare_reviewed_provider_job import HELD_DB, METADATA_ROO
 
 
 POLICY = Path("/etc/swayz-collaboration/slack-provider-dispatch.json")
+CORRECTION_PREFLIGHT = Path("/etc/swayz-collaboration/correction-preflight.json")
+CORRECTION_INBOX = Path("/var/lib/swayzcontrol/state/correction-receipts.db")
 CLAIMS = Path("/opt/swayz/activation-stage/slack-provider-claims")
 PROVIDER_ROOT = Path("/opt/swayz/provider-only")
 PROOF = "swayz-provider-stop-proof.service"
@@ -381,6 +383,32 @@ def execute_snapshot(approval, prepared, policy, *, context=None):
                 print("DEVELOPMENT_DIAGNOSTIC_UNAVAILABLE", file=sys.stderr)
 
 
+def inspect_pending_correction(policy):
+    """Optional root-owned preflight route, no provider or executor calls.
+
+    The separate configuration pins one child. It does not arm paid work.
+    Existing ordinary dispatch is unchanged when the file is absent.
+    """
+    if not os.path.lexists(CORRECTION_PREFLIGHT):
+        return None
+    from deployment.swayz_prepare_correction import inspect_approved,read_document
+    from agent.correction_policy import JOB
+    configuration=read_document(CORRECTION_PREFLIGHT,4096)
+    if (set(configuration)!={"child_job","mode"}
+            or configuration["mode"]!="preflight_only"
+            or not isinstance(configuration["child_job"],str)
+            or not JOB.fullmatch(configuration["child_job"])):
+        raise PermissionError("Invalid correction preflight policy")
+    if "development" not in policy or read_policy()!=policy:
+        raise PermissionError("Correction development policy unavailable")
+    child=configuration["child_job"]
+    result=inspect_approved(child,policy=policy,inbox=CORRECTION_INBOX,now=datetime.now(timezone.utc))
+    if (result.get("child_job")!=child or result.get("state")!="verified_approval_preflight_only"
+            or result.get("execution_authorised") is not False or result.get("provider_calls")!=0):
+        raise PermissionError("Correction preflight not confirmed")
+    return result
+
+
 def main():
     if os.geteuid() != 0:
         raise PermissionError("Root-controlled dispatcher required")
@@ -397,6 +425,10 @@ def main():
     fd = os.open(CLAIMS / ".dispatch.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     with os.fdopen(fd, "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        correction = inspect_pending_correction(policy)
+        if correction is not None:
+            print(json.dumps(correction,sort_keys=True))
+            return
         approval = find_approval(policy["approval_db"], key=key, owner=policy["owner"],
                                  channel=policy["channel"], claims=CLAIMS, now=int(time.time()),
                                  armed_at=policy["armed_at"])
