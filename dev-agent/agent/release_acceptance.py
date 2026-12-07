@@ -53,3 +53,28 @@ def build_rehearsal_lifecycle(tx,*,host,target,service_uid,expected_executable,
         expected_executable=expected_executable,health_probe=health,command=command)
     return ServiceLifecycle(tx,host=host,target=target,adapter=adapter,
                             approved_files=approved_files)
+
+def build_host_observer(tx,*,host,target,ledger_paths):
+    """Read-only production acceptance observer; no activation capability."""
+    from .release_listener import listener_owner
+    from .release_execution_environment import execution_environment
+    import os
+    from .release_observer import observe
+    from .release_runtime import verify_runtime
+    from .release_authority import digest
+    environment=execution_environment(tx,host=host,target=target)
+    current=tx.read(tx.current)
+    if environment["commit"]!=current["commit"]:
+        raise PermissionError("Environment generation changed")
+    health=CombinedHealth(tx,host=host,target=target,service_uid=environment["uid"],
+                          ledger_paths=ledger_paths,listener_owner=listener_owner)
+    evidence=observe(tx,host=host,target=target,service_uid=environment["uid"],
+        expected_executable=environment["argv"][0],health_probe=health)
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    commit=verify_runtime(evidence,host=host,target=target,commit=current["commit"],
+        manifest_sha256=digest(current["files"]),generation_path=tx.generations/current["commit"],
+        service_uid=environment["uid"],boot_id=boot)
+    if tx.read(tx.current)!=current:
+        raise PermissionError("Generation changed after observation")
+    return {"state":"runtime_observed_not_authorised","commit":commit,
+            "target":target,"execution_authorised":False}
