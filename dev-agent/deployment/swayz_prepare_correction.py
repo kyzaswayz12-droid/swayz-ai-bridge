@@ -102,7 +102,7 @@ def plan(parent,child):
         ledger.close()
 
 
-def inspect_approved(child,*,policy,inbox,now):
+def _prepare_approved(child,*,policy,inbox,now):
     """Root-side approval transfer and exact quote. No reservation or grant."""
     from agent.correction_receipt_inbox import transfer_receipt
     from agent.correction_financial_admission import prepare_reservation
@@ -149,9 +149,35 @@ def inspect_approved(child,*,policy,inbox,now):
             channel=policy["channel"],now=now,original_context=context,failed_proposal=proposal,
             stop_generation=policy["stop_generation"],gbp_budget_db=str(budget),approved_fx=fx)
         require_engaged_stop()
-        return {"child_job":child,"provider_job":prepared["provider_job"],
-                "request_sha256":prepared["request_sha256"],"context_sha256":prepared["context_sha256"],
-                "estimated_reservation_usd":str(prepared["openai_usd"]+prepared["claude_usd"]),
-                "state":"verified_approval_preflight_only","execution_authorised":False,"provider_calls":0}
+        return prepared
     finally:
         ledger.close()
+
+
+def inspect_approved(child,*,policy,inbox,now):
+    prepared=_prepare_approved(child,policy=policy,inbox=inbox,now=now)
+    return {"child_job":child,"provider_job":prepared["provider_job"],
+            "request_sha256":prepared["request_sha256"],"context_sha256":prepared["context_sha256"],
+            "estimated_reservation_usd":str(prepared["openai_usd"]+prepared["claude_usd"]),
+            "state":"verified_approval_preflight_only","execution_authorised":False,"provider_calls":0}
+
+
+def _reserve_and_sign(prepared,*,budget,base_sha,signing_key,now,output_directory,require_stop_engaged):
+    """Shared one-shot transaction and signer. No publication or transport."""
+    from agent.split_provider_authority import sign_reserved_correction
+    require_stop_engaged()
+    budget.reserve_correction_pair(**{k:prepared[k] for k in (
+        "provider_job","child_job","request_sha256","receipt_sha256","context_sha256",
+        "openai_usd","claude_usd","gbp_per_usd","now")})
+    return sign_reserved_correction(prepared=prepared,base_sha=base_sha,budget=budget,
+        signing_key=signing_key,now=now,output_directory=output_directory,
+        require_stop_engaged=require_stop_engaged)
+
+
+def admit_approved(child,*,policy,inbox,now):
+    """Production entrypoint intentionally disabled pending operational acceptance.
+
+    Do not substitute a caller-supplied flag for the owner-approved activation
+    gate. A failure after reservation must remain held for reconciliation.
+    """
+    raise PermissionError("Production correction admission not activated")
