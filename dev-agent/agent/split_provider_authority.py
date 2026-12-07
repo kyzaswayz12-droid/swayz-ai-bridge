@@ -96,6 +96,8 @@ def issue_split_grant(*, job_id, base_sha, openai_card, claude_card,
         if approved != reference_rate(provider, model):
             raise PermissionError("Rate card mismatch")
     fx = load_approved_gbp_per_usd(fx_card, today=now.date())
+    if development_context is not None and "correction" in development_context:
+        raise PermissionError("Corrections require dedicated financial admission; grant issuance disabled")
     task = TASK if development_context is None else encode_development_context(development_context)
     quote = preview_task(task, openai_max_output_tokens=OPENAI_OUTPUT_TOKENS)
     if quote.total_reservation_usd > MAX_USD:
