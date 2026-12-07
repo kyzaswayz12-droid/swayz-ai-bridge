@@ -149,5 +149,52 @@ class GBPBudget:
             self.db.execute("ROLLBACK")
             raise
 
+    def reconcile_correction_pair(self, *, child_job, receipt_sha256, costs, evidence_sha256):
+        """Atomic accounting after independent billing verification by root.
+        
+        Never infer costs from worker output. Permanent claims remain spent.
+        The caller must authenticate the external billing evidence first.
+        """
+        import re
+        if (not isinstance(child_job,str) or not re.fullmatch(r"slack-[a-f0-9]{24}",child_job)
+                or any(not isinstance(v,str) or not re.fullmatch(r"[a-f0-9]{64}",v)
+                       for v in (receipt_sha256,evidence_sha256))
+                or not isinstance(costs,dict) or set(costs)!={"openai","anthropic"}
+                or any(not isinstance(v,Decimal) or not v.is_finite() or v<0 for v in costs.values())):
+            raise ValueError("Exact paired billing evidence required")
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            claim=self.db.execute("""SELECT receipt_sha256,openai_request_id,claude_request_id
+                FROM correction_budget_claims WHERE child_job=?""",(child_job,)).fetchone()
+            if claim is None or claim[0]!=receipt_sha256:
+                raise PermissionError("Billing claim mismatch")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS correction_billing_reconciliation(
+                child_job TEXT PRIMARY KEY,evidence_sha256 TEXT NOT NULL UNIQUE,
+                openai_gbp TEXT NOT NULL,anthropic_gbp TEXT NOT NULL)""")
+            values=(child_job,evidence_sha256,str(costs["openai"]),str(costs["anthropic"]))
+            previous=self.db.execute("SELECT * FROM correction_billing_reconciliation WHERE child_job=?",(child_job,)).fetchone()
+            if previous is not None and previous!=values:
+                raise PermissionError("Conflicting billing reconciliation")
+            for provider,request_id in zip(("openai","anthropic"),claim[1:]):
+                row=self.db.execute("SELECT provider,reserved_gbp,status,actual_gbp FROM gbp_reservations WHERE request_id=?",(request_id,)).fetchone()
+                if row is None or row[0]!=provider or not Decimal(row[1]).is_finite() or not 0<=costs[provider]<=Decimal(row[1]):
+                    raise PermissionError("Billing outside reservation; retain holds")
+                if previous is not None:
+                    if row[2]!="settled" or Decimal(row[3])!=costs[provider]:
+                        raise PermissionError("Settled billing mismatch")
+                else:
+                    if row[2:]!=("reserved",None):
+                        raise PermissionError("Partial settlement requires manual reconciliation")
+                    self.db.execute("UPDATE gbp_reservations SET status='settled',actual_gbp=? WHERE request_id=?",
+                                    (str(costs[provider]),request_id))
+            if previous is None:
+                self.db.execute("INSERT INTO correction_billing_reconciliation VALUES(?,?,?,?)",values)
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return {"state":"paired_billing_reconciled","child_job":child_job,
+                "evidence_sha256":evidence_sha256,"claim_reusable":False}
+
     def close(self):
         self.db.close()
