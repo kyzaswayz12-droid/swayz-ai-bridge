@@ -15,6 +15,7 @@ from .development_provider_context import encode_development_context, validate_d
 from .review_validation import validate_review
 from .correction_outcomes import CorrectionOutcome, record_outcome
 from .authenticated_failure_record import collect_failure
+from .verified_correction_retention import verify_candidate
 
 
 def digest(value):
@@ -24,7 +25,7 @@ def digest(value):
 def rehearse(ledger, *, fixture_root, child_job, key, owner, channel, now, original_context,
              failed_proposal, stop_generation, gbp_budget_db, approved_fx,
              simulated_proposal, simulated_review, terminal_envelope,
-             executor_key, execution_identity, journal_record):
+             executor_key, execution_identity, journal_record, baseline, manifest, executor_request):
     """Exercise existing contracts with fixtures, never call network or Docker."""
     root=Path(fixture_root).resolve(strict=True)
     # Require a temporary fixture directory, never the installed budget.
@@ -66,6 +67,13 @@ def rehearse(ledger, *, fixture_root, child_job, key, owner, channel, now, origi
                              journal_record=journal_record)
     if not evidence["diagnostic_output_authenticated"]:
         raise PermissionError("Authenticated diagnostic output required")
+    # Check the exact tested content binding, even for this synthetic run.
+    if evidence["state"]=="passed":
+        request=json.loads(ledger.db.execute("SELECT document FROM correction_requests WHERE child_job=?",(child_job,)).fetchone()[0])
+        verify_candidate(request=request,original_context=original_context,
+            corrective_context=prepared["context"],proposal=proposal,baseline=baseline,
+            manifest=manifest,executor_request=executor_request,terminal_envelope=terminal_envelope,
+            executor_key=executor_key,receipt_sha256=prepared["receipt_sha256"])
     outcome=record_outcome(ledger,CorrectionOutcome(child_job,prepared["request_sha256"],
         prepared["receipt_sha256"],proposal_hash,evidence["terminal_sha256"],
         evidence["state"],evidence["exit_code"],evidence["cleanup_verified"]))
