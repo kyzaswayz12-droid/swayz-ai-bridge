@@ -66,5 +66,5 @@ def verify_eligibility(*, envelope,executor_key,identity,journal_record,
         if not reserved.is_finite() or not cost.is_finite() or reserved<=0 or not 0<=cost<=reserved:
             raise PermissionError("Invalid settled billing record")
     # The signature authenticates a human adjudication, not automatic semantic proof.
-    return TerminalEvidence(identity["job_id"],canonical_digest({"adjudication":adjudication,"signature":signature}),
+    return TerminalEvidence(identity["job_id"],evidence["terminal_sha256"],
                             "test_assertion_failure",True,True,True)
