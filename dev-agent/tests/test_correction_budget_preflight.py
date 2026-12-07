@@ -57,7 +57,7 @@ class CorrectionBudgetPreflightTests(unittest.TestCase):
             with self.assertRaisesRegex(PermissionError,"budget exhausted"):
                 preflight(ledger,**args)
             budget.settle("other",Decimal("0"))
-            budget.reserve(child+"-openai","openai",Decimal("0.01"),Decimal("1"),now)
+            budget.reserve("swayzprovider19700101c"+child[6:]+"-openai","openai",Decimal("0.01"),Decimal("1"),now)
             with self.assertRaisesRegex(PermissionError,"already reserved"):
                 preflight(ledger,**args)
             self.assertEqual(budget.db.execute("SELECT COUNT(*) FROM gbp_reservations").fetchone()[0],2)
