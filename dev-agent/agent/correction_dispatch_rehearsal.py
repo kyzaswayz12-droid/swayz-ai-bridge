@@ -16,6 +16,7 @@ from .review_validation import validate_review
 from .correction_outcomes import CorrectionOutcome, record_outcome
 from .authenticated_failure_record import collect_failure
 from .verified_correction_retention import verify_candidate
+from .correction_eligibility import verify_eligibility
 
 
 def digest(value):
@@ -25,7 +26,8 @@ def digest(value):
 def rehearse(ledger, *, fixture_root, child_job, key, owner, channel, now, original_context,
              failed_proposal, stop_generation, gbp_budget_db, approved_fx,
              simulated_proposal, simulated_review, terminal_envelope,
-             executor_key, execution_identity, journal_record, baseline, manifest, executor_request):
+             executor_key, execution_identity, journal_record, baseline, manifest, executor_request,
+             predecessor):
     """Exercise existing contracts with fixtures, never call network or Docker."""
     root=Path(fixture_root).resolve(strict=True)
     # Require a temporary fixture directory, never the installed budget.
@@ -37,6 +39,14 @@ def rehearse(ledger, *, fixture_root, child_job, key, owner, channel, now, origi
         raise PermissionError("Separate disposable ledgers required")
     if budget_path.stat().st_nlink!=1 or plan_path.stat().st_nlink!=1:
         raise PermissionError("Linked fixture ledger refused")
+    eligibility=verify_eligibility(**{**predecessor,"now":now,"gbp_budget_db":str(budget_path)})
+    request=json.loads(ledger.db.execute("SELECT document FROM correction_requests WHERE child_job=?",(child_job,)).fetchone()[0])
+    if (request["parent_job"]!=eligibility.job_id
+            or request["failure_evidence_sha256"]!=eligibility.evidence_sha256
+            or request["failed_proposal_sha256"]!=predecessor["adjudication"]["failed_proposal_sha256"]
+            or request["original_context_sha256"]!=predecessor["adjudication"]["original_context_sha256"]
+            or request["base_sha"]!=predecessor["adjudication"]["base_sha"]):
+        raise PermissionError("Adjudicated predecessor differs from correction plan")
     prepared=prepare_reservation(ledger,child_job=child_job,key=key,owner=owner,
         channel=channel,now=now,original_context=original_context,
         failed_proposal=failed_proposal,stop_generation=stop_generation,
