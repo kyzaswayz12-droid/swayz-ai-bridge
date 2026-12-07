@@ -83,11 +83,48 @@ def load_predecessor(parent,now):
     args=dict(envelope=envelope,executor_key=executor_key,identity=identity,journal_record=record,
               adjudication=review["adjudication"],signature=review["signature"],
               adjudication_key=adjudication_key,predecessor_provider_job=manifest["provider_job"])
+    private_file(ROOT/"budget.sqlite3",64*1024*1024)
     evidence=verify_eligibility(**args,now=now,gbp_budget_db=str(ROOT/"budget.sqlite3"))
+    original_context=resolve_original_context(parent,context,manifest)
+    original_digest=hashlib.sha256(encode_development_context(original_context).encode("ascii")).hexdigest()
     if (review["adjudication"]["failed_proposal_sha256"]!=proposal["proposal_sha256"]
-            or review["adjudication"]["original_context_sha256"]!=manifest["development_context_sha256"]):
+            or review["adjudication"]["original_context_sha256"]!=original_digest):
         raise PermissionError("Adjudication not bound to protected inputs")
-    return evidence,context,proposal,args
+    return evidence,original_context,proposal,args
+
+
+def resolve_original_context(parent,context,manifest):
+    """For a corrective predecessor, recover the original root task, never
+    recursively embed the previous correction prompt."""
+    if "correction" not in context:
+        if not manifest["provider_job"].startswith("swayzprovider") or manifest["provider_job"][21:22]!="s":
+            raise PermissionError("Ordinary predecessor identity required")
+        return context
+    private_file(PLANS,16*1024*1024)
+    with closing(sqlite3.connect(PLANS.as_uri()+"?mode=ro",uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
+        row=db.execute("""SELECT p.root_job,r.document,r.request_sha256,a.receipt_sha256
+            FROM correction_plans p JOIN correction_requests r ON p.child_job=r.child_job
+            JOIN correction_receipts a ON a.child_job=r.child_job AND a.request_sha256=r.request_sha256
+            WHERE p.child_job=?""",(parent,)).fetchone()
+    if row is None:
+        raise PermissionError("Missing corrective predecessor lineage")
+    root,raw,fingerprint,receipt=row
+    request=json.loads(raw)
+    if (not JOB.fullmatch(root) or root==parent or request["root_job"]!=root
+            or request["child_job"]!=parent or request["request_sha256"]!=fingerprint
+            or digest({k:v for k,v in request.items() if k!="request_sha256"})!=fingerprint
+            or context["correction"]["request_sha256"]!=fingerprint
+            or context["receipt_sha256"]!=receipt):
+        raise PermissionError("Corrective predecessor lineage mismatch")
+    original=read_document(METADATA/(root+".context.json"))
+    root_manifest=read_document(METADATA/(root+".manifest.json"))
+    original_hash=hashlib.sha256(encode_development_context(original).encode("ascii")).hexdigest()
+    if ("correction" in original or original_hash!=request["original_context_sha256"]
+            or original_hash!=root_manifest["development_context_sha256"]
+            or any(original[k]!=context[k] for k in ("description","source_files","editable_files"))):
+        raise PermissionError("Original root context mismatch")
+    return original
 
 
 def plan(parent,child):
