@@ -1,0 +1,31 @@
+[Unit]
+Description=Swayz ARM read-only proposal preparation
+ConditionPathExists=/etc/swayz-arm/scheduler-policy.json
+
+[Service]
+Type=oneshot
+User=swayzarmscheduler
+Group=swayzarmscheduler
+ExecStart=/usr/bin/python3 -I -B /opt/swayz-arm/arm_scheduler_entrypoint.py
+LoadCredential=github-token:/etc/swayz-arm/github-scheduler-read-token
+StateDirectory=swayz-arm-scheduler
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock -/var/lib/docker -/opt/swayz -/var/lib/swayz-executor -/var/lib/swayzcontrol -/var/lib/swayz-arm-install -/etc/swayz-collaboration
+ReadWritePaths=/var/lib/swayz-arm-scheduler
+TimeoutStartSec=900
+MemoryMax=512M
+TasksMax=16
