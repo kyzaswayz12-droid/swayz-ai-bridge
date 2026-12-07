@@ -426,6 +426,53 @@ def execute_snapshot(approval, prepared, policy, *, context=None):
                 print("DEVELOPMENT_DIAGNOSTIC_UNAVAILABLE", file=sys.stderr)
 
 
+def publish_tested_correction(approval, *, request, original_context, corrective_context, baseline):
+    """Read protected execution artifacts, verify and publish a correction result."""
+    from deployment.swayz_prepare_correction import read_document,private_file,ROOT,PLANS
+    from agent.verified_correction_retention import verify_tested_outcome,digest
+    from agent.authenticated_failure_record import collect_failure
+    from agent.correction_outcomes import CorrectionOutcome,record_outcome
+    from agent.correction_policy import CorrectionLedger
+    from agent.slack_provider_status import publish_correction_outcome
+    import sqlite3
+    from contextlib import closing
+    child=approval.slack_job
+    if os.geteuid()!=0 or not re.fullmatch(r"slack-[a-f0-9]{24}",child):
+        raise PermissionError("Root correction verification required")
+    proposal=read_document(METADATA_ROOT/(child+".proposal.json"))
+    manifest=read_document(METADATA_ROOT/(child+".manifest.json"))
+    stored_context=read_document(METADATA_ROOT/(child+".context.json"))
+    if stored_context!=corrective_context or manifest["provider_job"]!=approval.provider_job:
+        raise PermissionError("Stored correction identity mismatch")
+    execution=read_document(ROOT/"requests"/(child+".json"))
+    terminal=read_document(ROOT/(child+".terminal.json"),8192)
+    key=private_file(Path(KEY),4096)
+    tested=verify_tested_outcome(request=request,original_context=original_context,
+        corrective_context=corrective_context,proposal=proposal,baseline=baseline,
+        manifest=manifest,executor_request=execution,terminal_envelope=terminal,
+        executor_key=key,receipt_sha256=approval.receipt_sha256)
+    identity={"job_id":child,"manifest_sha256":digest(manifest),
+              "commit_sha":request["base_sha"],"image_digest":execution["image_digest"],
+              "request_sha256":digest(execution)}
+    with closing(sqlite3.connect(Path(JOURNAL).as_uri()+"?mode=ro",uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
+        record=db.execute("SELECT state,exit_code,result_excerpt FROM worker_jobs WHERE job_id=?",(child,)).fetchone()
+    evidence=collect_failure(terminal,key,identity=identity,journal_record=record)
+    if evidence["diagnostic_output_authenticated"] is not True:
+        raise PermissionError("Signed diagnostic output required")
+    private_file(PLANS,16*1024*1024)
+    ledger=CorrectionLedger(PLANS)
+    try:
+        record_outcome(ledger,CorrectionOutcome(child,request["request_sha256"],
+            approval.receipt_sha256,tested["proposal_sha256"],tested["terminal_sha256"],
+            evidence["state"],evidence["exit_code"],evidence["cleanup_verified"]))
+    finally:
+        ledger.close()
+    publish_correction_outcome(child,state=evidence["state"],
+                               cleanup_verified=evidence["cleanup_verified"],tested=tested)
+    return {"state":evidence["state"],"cleanup_verified":evidence["cleanup_verified"]}
+
+
 def inspect_pending_correction(policy):
     """Optional root-owned preflight route, no provider or executor calls.
 
