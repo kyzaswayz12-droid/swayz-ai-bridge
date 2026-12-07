@@ -1,4 +1,4 @@
-"""Root-only correction planning; never reserves funds or issues grants."""
+"""Root-only correction planning and separately gated one-shot grant admission."""
 import hashlib
 import json
 import os
@@ -19,6 +19,7 @@ PLANS=Path("/var/lib/swayz-corrections/plans.db")
 ADJUDICATIONS=Path("/var/lib/swayz-corrections/adjudications")
 ADJ_KEY=Path("/etc/swayz-collaboration/failure-adjudication.key")
 JOURNAL=Path("/var/lib/swayzcontrol/state/journal.db")
+ACTIVATION=Path("/etc/swayz-collaboration/correction-activation.json")
 
 
 def private_file(path,limit):
@@ -148,6 +149,11 @@ def _prepare_approved(child,*,policy,inbox,now):
         prepared=prepare_reservation(ledger,child_job=child,key=key,owner=policy["owner"],
             channel=policy["channel"],now=now,original_context=context,failed_proposal=proposal,
             stop_generation=policy["stop_generation"],gbp_budget_db=str(budget),approved_fx=fx)
+        receipt=ledger.db.execute("SELECT signed_request FROM correction_receipts WHERE child_job=?",(child,)).fetchone()
+        raw=json.loads(receipt[0])
+        prepared["expires_at"]=min(raw["timestamp"]+60,int(raw["event_ts"].split(".")[0])+120)
+        prepared["request"]=request
+        prepared["original_context"]=context
         require_engaged_stop()
         return prepared
     finally:
@@ -174,10 +180,67 @@ def _reserve_and_sign(prepared,*,budget,base_sha,signing_key,now,output_director
         require_stop_engaged=require_stop_engaged)
 
 
-def admit_approved(child,*,policy,inbox,now):
-    """Production entrypoint intentionally disabled pending operational acceptance.
+def require_activation(child,request_sha256,policy,now):
+    """Separate root-owned, expiring, exact-job activation; absent means denied."""
+    from deployment.swayz_dispatch_slack_provider import read_policy
+    from agent.protected_admission_writer import require_engaged_stop
+    from agent.slack_offline_permit import assert_slack_armed
+    if os.geteuid()!=0 or read_policy()!=policy:
+        raise PermissionError("Root controlled correction policy required")
+    if not os.path.lexists(ACTIVATION):
+        raise PermissionError("Production correction admission not activated")
+    gate=read_document(ACTIVATION,4096)
+    current=int(now.timestamp())
+    if (set(gate)!={"child_job","request_sha256","stop_generation","expires_at","mode"}
+            or gate["mode"]!="supervised_once"
+            or gate["child_job"]!=child or gate["request_sha256"]!=request_sha256
+            or type(gate["stop_generation"]) is not int
+            or gate["stop_generation"]!=policy["stop_generation"]
+            or type(gate["expires_at"]) is not int or not 0<=gate["expires_at"]-current<=120):
+        raise PermissionError("Correction activation mismatch or expired")
+    require_engaged_stop()
+    assert_slack_armed(str(ROOT.parent/"swayzcontrol/state/stop.db"),policy["stop_generation"])
+    return gate
 
-    Do not substitute a caller-supplied flag for the owner-approved activation
-    gate. A failure after reservation must remain held for reconciliation.
-    """
-    raise PermissionError("Production correction admission not activated")
+
+def admit_approved(child,*,policy,inbox,now,expected):
+    """Only called from the locked one-shot dispatcher; does not call providers."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+    from agent.gbp_budget import GBPBudget
+    from agent.split_provider_transport import publish_split_grant
+    from deployment.swayz_provider_grant_operator import KEY,PUB,ROOT_GRANTS,INBOX
+    require_activation(child,expected["request_sha256"],policy,now)
+    prepared=_prepare_approved(child,policy=policy,inbox=inbox,now=now)
+    for field in ("child_job","provider_job","request_sha256","receipt_sha256","context_sha256",
+                  "context","openai_usd","claude_usd","gbp_per_usd","expires_at"):
+        if prepared[field]!=expected[field]:
+            raise PermissionError("Correction admission inputs changed")
+    def guard():
+        current=datetime.now(timezone.utc)
+        require_activation(child,prepared["request_sha256"],policy,current)
+        if int(current.timestamp())>prepared["expires_at"]:
+            raise PermissionError("Correction approval expired")
+    private=Ed25519PrivateKey.from_private_bytes(private_file(KEY,32))
+    public=private.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
+    info=PUB.stat()
+    import grp
+    if (PUB.resolve()!=PUB or not PUB.is_file() or info.st_uid!=0
+            or info.st_gid!=grp.getgrnam("swayzdev").gr_gid
+            or info.st_mode&0o777!=0o640 or PUB.read_bytes()!=public):
+        raise PermissionError("Pinned provider public key mismatch")
+    grant_directory=Path(ROOT_GRANTS)
+    for p in (grant_directory,*grant_directory.parents):
+        if p.resolve()!=p or not p.is_dir() or p.stat().st_uid!=0 or p.stat().st_mode&0o022:
+            raise PermissionError("Unprotected grant directory")
+    if grant_directory.stat().st_mode&0o077:
+        raise PermissionError("Private grant directory required")
+    guard()
+    budget=GBPBudget(str(ROOT/"budget.sqlite3"))
+    try:
+        issued=_reserve_and_sign(prepared,budget=budget,base_sha=prepared["request"]["base_sha"],
+            signing_key=private,now=now,output_directory=ROOT_GRANTS,require_stop_engaged=guard)
+        return publish_split_grant(source=issued["path"],inbox=INBOX,
+            job_id=prepared["provider_job"],worker_group="swayzdev",require_stop_engaged=guard)
+    finally:
+        budget.close()
