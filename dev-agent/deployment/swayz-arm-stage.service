@@ -1,0 +1,41 @@
+[Unit]
+Description=Swayz ARM restricted release staging
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/swayz-arm/stage-policy.json
+
+[Service]
+Type=oneshot
+User=swayzstage
+Group=swayzstage
+WorkingDirectory=/opt/swayz-arm
+ExecStart=/usr/bin/python3 -I -B /opt/swayz-arm/stage_entrypoint.py
+LoadCredential=github-token:/etc/swayz-arm/github-read-token
+StateDirectory=swayz-arm-stage
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock -/var/lib/docker -/var/lib/swayz-executor -/var/lib/swayzcontrol -/opt/swayz -/etc/swayz-collaboration
+ReadWritePaths=/var/lib/swayz-arm-stage
+TimeoutStartSec=900
+MemoryMax=512M
+TasksMax=16
+
+# No Install section or timer: explicit invocation only.
