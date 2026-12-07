@@ -57,6 +57,19 @@ def verify_eligibility(*, envelope,executor_key,identity,journal_record,
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as db:
         rows=db.execute("SELECT request_id,provider,status,reserved_gbp,actual_gbp FROM gbp_reservations WHERE request_id IN (?,?)",
             (predecessor_provider_job+"-openai",predecessor_provider_job+"-anthropic")).fetchall()
+        if predecessor_provider_job[21]=="c":
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"correction_budget_claims","correction_billing_reconciliation"}<=tables:
+                raise PermissionError("Independent paired reconciliation required")
+            paired=db.execute("""SELECT c.provider_job,c.openai_request_id,c.claude_request_id,
+                    r.evidence_sha256,r.openai_gbp,r.anthropic_gbp
+                FROM correction_budget_claims c JOIN correction_billing_reconciliation r
+                ON c.child_job=r.child_job WHERE c.child_job=?""",(identity["job_id"],)).fetchone()
+            if (paired is None or paired[:3]!=(predecessor_provider_job,
+                    predecessor_provider_job+"-openai",predecessor_provider_job+"-anthropic")
+                    or not isinstance(paired[3],str) or not DIGEST.fullmatch(paired[3])
+                    or {r[1]:r[4] for r in rows}!={"openai":paired[4],"anthropic":paired[5]}):
+                raise PermissionError("Independent paired reconciliation mismatch")
     if len(rows)!=2 or {r[1] for r in rows}!={"openai","anthropic"}:
         raise PermissionError("Predecessor billing incomplete")
     for request_id,provider,status,held,actual in rows:
