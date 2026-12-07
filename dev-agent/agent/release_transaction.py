@@ -70,16 +70,26 @@ def archive_files(data,admission):
 class ReleaseTransaction:
     """Fixture-only filesystem transaction; root installation not wired."""
     def __init__(self,root):
+        self._initialize(root,production=False)
+
+    def _initialize(self,root,*,production):
         self.root=Path(root)
         # Explicit fixture boundary, not a configurable production path.
         if (not self.root.is_absolute() or self.root.resolve()!=self.root
-                or not self.root.name.startswith("arm-fixture-") or not self.root.is_dir()):
+                or (not production and not self.root.name.startswith("arm-fixture-")) or not self.root.is_dir()):
             raise PermissionError("Isolated ARM fixture root required")
         if self.root.stat().st_uid!=os.geteuid() or self.root.stat().st_mode&0o077:
             raise PermissionError("Private fixture required")
+        if production:
+            if os.geteuid()!=0:
+                raise PermissionError("Root release manager required")
+            for parent in (self.root,*self.root.parents):
+                info=parent.stat()
+                if parent.resolve()!=parent or info.st_uid!=0 or info.st_mode&0o022:
+                    raise PermissionError("Protected release ancestry required")
         self.generations=self.root/"generations"
         self.generations.mkdir(mode=0o700,exist_ok=True)
-        if self.generations.resolve()!=self.generations or self.generations.stat().st_mode&0o077:
+        if self.generations.resolve()!=self.generations or self.generations.stat().st_mode&0o077 or self.generations.stat().st_uid!=os.geteuid():
             raise PermissionError("Private generation directory required")
         self.current=self.root/"current.json"
         self.journal=self.root/"transaction.json"
@@ -97,7 +107,7 @@ class ReleaseTransaction:
         fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,"rb") as f:
             info=os.fstat(f.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size>1024*1024 or info.st_mode&0o077:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_size>1024*1024 or info.st_mode&0o077:
                 raise PermissionError("Private record required")
             return json.loads(f.read(1024*1024+1))
 
@@ -193,6 +203,9 @@ class ReleaseTransaction:
 
     def install_fixture(self,release,approval,*,policy,reader,archive,validate):
         """Only fixture callback; no host service or subprocess invocation."""
+        return self._install(release,approval,policy=policy,reader=reader,archive=archive,validate=validate)
+
+    def _install(self,release,approval,*,policy,reader,archive,validate):
         with self.lock():
             if self.journal.exists():
                 previous_transaction=self.read(self.journal)
