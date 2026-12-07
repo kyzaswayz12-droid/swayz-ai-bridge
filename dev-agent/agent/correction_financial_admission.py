@@ -31,6 +31,9 @@ def prepare_reservation(ledger,*,child_job,key,owner,channel,now,original_contex
         raise PermissionError("Approval identity changed")
     result=build_context(request,original_context,failed_proposal,
                          receipt_sha256=row[1],stop_generation=stop_generation)
+    preflight(ledger,child_job=child_job,key=key,owner=owner,channel=channel,
+        now=now,original_context=original_context,gbp_budget_db=gbp_budget_db,
+        approved_fx=approved_fx,corrective_context=result["context"])
     quote=preview_task(encode_development_context(result["context"]),
                        openai_max_output_tokens=OPENAI_OUTPUT_TOKENS)
     if quote.total_reservation_usd>Decimal("0.05"):
