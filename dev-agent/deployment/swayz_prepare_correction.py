@@ -100,3 +100,58 @@ def plan(parent,child):
             failed_proposal_sha256=proposal["proposal_sha256"])
     finally:
         ledger.close()
+
+
+def inspect_approved(child,*,policy,inbox,now):
+    """Root-side approval transfer and exact quote. No reservation or grant."""
+    from agent.correction_receipt_inbox import transfer_receipt
+    from agent.correction_financial_admission import prepare_reservation
+    from agent.rate_card_loader import load_rate_card
+    from agent.reference_rates import reference_rate
+    from agent.fx_approval import load_approved_gbp_per_usd
+    from agent.split_provider_authority import MODELS
+    from agent.protected_admission_writer import require_engaged_stop
+    from agent.slack_offline_permit import assert_slack_armed
+    if os.geteuid()!=0 or not isinstance(child,str) or not JOB.fullmatch(child):
+        raise PermissionError("Root and valid correction required")
+    require_engaged_stop()
+    assert_slack_armed(str(ROOT.parent/"swayzcontrol/state/stop.db"),policy["stop_generation"])
+    private_file(PLANS,16*1024*1024)
+    budget=ROOT/"budget.sqlite3"
+    private_file(budget,64*1024*1024)
+    config=Path("/etc/swayz-collaboration")
+    for name,provider,model in (("openai-rate.json","openai",MODELS[0]),("claude-rate.json","anthropic",MODELS[1])):
+        path=config/name
+        private_file(path,16384)
+        if load_rate_card(path,provider,model,today=now.astimezone(timezone.utc).date())!=reference_rate(provider,model):
+            raise PermissionError("Rate card mismatch")
+    fx_path=config/"fx.json"
+    private_file(fx_path,4096)
+    fx=load_approved_gbp_per_usd(fx_path,today=now.astimezone(timezone.utc).date())
+    key=private_file(Path(policy["control_auth_key"]),4096)
+    ledger=CorrectionLedger(PLANS)
+    try:
+        row=ledger.db.execute("SELECT document FROM correction_requests WHERE child_job=?",(child,)).fetchone()
+        if row is None:
+            raise PermissionError("Unknown correction")
+        request=json.loads(row[0])
+        evidence,context,proposal,review=load_predecessor(request["parent_job"],now)
+        if (request["failure_evidence_sha256"]!=evidence.evidence_sha256
+                or request["failed_proposal_sha256"]!=proposal["proposal_sha256"]
+                or request["base_sha"]!=policy["development"]["base_sha"]
+                or request["original_context_sha256"]!=review["adjudication"]["original_context_sha256"]):
+            raise PermissionError("Correction plan differs from authoritative predecessor")
+        receipt_exists=ledger.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='correction_receipts'").fetchone()
+        if not receipt_exists or not ledger.db.execute("SELECT 1 FROM correction_receipts WHERE child_job=?",(child,)).fetchone():
+            transfer_receipt(inbox,ledger,child_job=child,key=key,owner=policy["owner"],
+                             channel=policy["channel"],now=int(now.timestamp()))
+        prepared=prepare_reservation(ledger,child_job=child,key=key,owner=policy["owner"],
+            channel=policy["channel"],now=now,original_context=context,failed_proposal=proposal,
+            stop_generation=policy["stop_generation"],gbp_budget_db=str(budget),approved_fx=fx)
+        require_engaged_stop()
+        return {"child_job":child,"provider_job":prepared["provider_job"],
+                "request_sha256":prepared["request_sha256"],"context_sha256":prepared["context_sha256"],
+                "estimated_reservation_usd":str(prepared["openai_usd"]+prepared["claude_usd"]),
+                "state":"verified_approval_preflight_only","execution_authorised":False,"provider_calls":0}
+    finally:
+        ledger.close()
