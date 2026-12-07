@@ -18,7 +18,7 @@ def digest(value):
                                     ensure_ascii=True).encode("ascii")).hexdigest()
 
 
-def verify_candidate(*, request, original_context, corrective_context, proposal,
+def verify_tested_outcome(*, request, original_context, corrective_context, proposal,
                      baseline, manifest, executor_request, terminal_envelope,
                      executor_key, receipt_sha256):
     if request["request_sha256"] != digest({k:v for k,v in request.items() if k!="request_sha256"}):
@@ -69,13 +69,20 @@ def verify_candidate(*, request, original_context, corrective_context, proposal,
     terminal=verify_terminal(terminal_envelope,executor_key,job_id=child,
         manifest_sha256=digest(manifest),commit_sha=request["base_sha"],
         image_digest=executor_request["image_digest"],request_sha256=digest(executor_request))
-    if terminal["state"]!="passed" or not terminal["cleanup_verified"] or not terminal["docker_executed"]:
-        raise PermissionError("Authenticated successful execution required")
+    if terminal["state"] not in ("passed","failed") or not terminal["cleanup_verified"] or not terminal["docker_executed"]:
+        raise PermissionError("Authenticated completed execution required")
     return {"child_job":child,"request_sha256":request["request_sha256"],
             "receipt_sha256":receipt_sha256,"proposal_sha256":proposal_hash,
             "manifest_sha256":digest(manifest),"terminal_sha256":digest(terminal_envelope),
-            "base_sha":request["base_sha"],"state":"authenticated_test_pass_candidate",
+            "base_sha":request["base_sha"],"state":"authenticated_test_pass_candidate" if terminal["state"]=="passed" else "authenticated_test_failure",
             "semantic_fix_verified":False,"reuse_authorised":False,"execution_authorised":False}
+
+
+def verify_candidate(**inputs):
+    result=verify_tested_outcome(**inputs)
+    if result["state"]!="authenticated_test_pass_candidate":
+        raise PermissionError("Authenticated successful execution required")
+    return result
 
 
 def retain_candidate(ledger, **inputs):
