@@ -37,7 +37,8 @@ def main():
         approval_db=approval_db, approval_owner=approval_owner, approval_channel=approval_channel,
         development_approvals_enabled=os.environ.get("SWAYZ_SLACK_DEVELOPMENT_INTAKE_ENABLED") == "1",
         correction_db=correction_db)
-    app = create_control_app(service)
+    from .release_decision_service import build_decision_handler
+    app = create_control_app(service, arm_decision_handler=build_decision_handler(os.environ))
     try:
         uvicorn.run(app, host=config.bind_host, port=config.port,
                     ssl_certfile=config.tls_cert, ssl_keyfile=config.tls_key,
