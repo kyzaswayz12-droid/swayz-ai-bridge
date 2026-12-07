@@ -6,6 +6,8 @@ execution authority is created, even after a successful rehearsal.
 """
 import hashlib
 import json
+import tempfile
+from pathlib import Path
 from .correction_financial_admission import prepare_reservation
 from .gbp_budget import GBPBudget
 from .change_plan import validate_change_plan
@@ -19,11 +21,21 @@ def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")).hexdigest()
 
 
-def rehearse(ledger, *, child_job, key, owner, channel, now, original_context,
+def rehearse(ledger, *, fixture_root, child_job, key, owner, channel, now, original_context,
              failed_proposal, stop_generation, gbp_budget_db, approved_fx,
              simulated_proposal, simulated_review, terminal_envelope,
              executor_key, execution_identity, journal_record):
     """Exercise existing contracts with fixtures, never call network or Docker."""
+    root=Path(fixture_root).resolve(strict=True)
+    # Require a temporary fixture directory, never the installed budget.
+    if root.parent!=Path(tempfile.gettempdir()).resolve() or not root.name.startswith("swayz-rehearsal-"):
+        raise PermissionError("Disposable rehearsal directory required")
+    budget_path=Path(gbp_budget_db).resolve(strict=True)
+    plan_path=Path(ledger.db.execute("PRAGMA database_list").fetchone()[2]).resolve(strict=True)
+    if budget_path.parent!=root or plan_path.parent!=root or budget_path.samefile(plan_path):
+        raise PermissionError("Separate disposable ledgers required")
+    if budget_path.stat().st_nlink!=1 or plan_path.stat().st_nlink!=1:
+        raise PermissionError("Linked fixture ledger refused")
     prepared=prepare_reservation(ledger,child_job=child_job,key=key,owner=owner,
         channel=channel,now=now,original_context=original_context,
         failed_proposal=failed_proposal,stop_generation=stop_generation,
