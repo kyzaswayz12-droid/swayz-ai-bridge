@@ -81,3 +81,49 @@ class OperationalCorrectionTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.run_correction()
         self.issue.assert_not_called()
+
+
+    def test_expired_approval_never_claims(self):
+        with patch.object(dispatch.time,"time",return_value=1201):
+            with self.assertRaises(PermissionError):
+                self.run_correction()
+        self.issue.assert_not_called()
+        self.assertEqual(list(self.claims.iterdir()),[])
+
+    def test_interrupted_worker_does_not_retry(self):
+        self.worker.side_effect=TimeoutError("uncertain delivery")
+        with self.assertRaises(TimeoutError):
+            self.run_correction()
+        with self.assertRaises(FileExistsError):
+            self.run_correction()
+        self.issue.assert_called_once()
+        self.worker.assert_called_once()
+        self.prepare.assert_not_called()
+
+    def test_activation_absent_is_noop(self):
+        from deployment import swayz_prepare_correction as admission
+        with patch.object(admission,"ACTIVATION",self.claims/"absent.json"), \
+             patch.object(admission,"_prepare_approved") as prepare:
+            self.assertIsNone(dispatch.execute_activated_correction(self.policy))
+            prepare.assert_not_called()
+
+    def test_activation_mismatches_fail_before_admission(self):
+        from deployment import swayz_prepare_correction as admission
+        from datetime import datetime,timezone
+        gate={"child_job":self.child,"request_sha256":"c"*64,
+              "stop_generation":1,"expires_at":1100,"mode":"supervised_once"}
+        activation=self.claims/"activation.json"
+        activation.touch()
+        with patch.object(admission,"ACTIVATION",activation), \
+             patch.object(admission.os,"geteuid",return_value=0), \
+             patch("agent.protected_admission_writer.require_engaged_stop"), \
+             patch("agent.slack_offline_permit.assert_slack_armed"):
+            now=datetime.fromtimestamp(1000,timezone.utc)
+            for change in ({"expires_at":999},{"stop_generation":2},
+                           {"request_sha256":"d"*64},{"child_job":"slack-"+"b"*24},
+                           {"mode":"preflight_only"}):
+                with self.subTest(change=change),patch.object(admission,"read_document",return_value={**gate,**change}):
+                    with self.assertRaises(PermissionError):
+                        admission.require_activation(self.child,"c"*64,self.policy,now)
+            with patch.object(admission,"read_document",return_value=gate):
+                self.assertEqual(admission.require_activation(self.child,"c"*64,self.policy,now),gate)
