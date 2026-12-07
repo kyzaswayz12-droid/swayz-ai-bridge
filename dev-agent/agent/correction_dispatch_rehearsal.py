@@ -18,7 +18,7 @@ from .development_provider_context import encode_development_context, validate_d
 from .review_validation import validate_review
 from .correction_outcomes import CorrectionOutcome, record_outcome
 from .authenticated_failure_record import collect_failure
-from .verified_correction_retention import verify_candidate
+from .verified_correction_retention import verify_tested_outcome
 from .correction_eligibility import verify_eligibility
 
 
@@ -111,9 +111,9 @@ def rehearse(ledger, *, fixture_root, child_job, key, owner, channel, now, origi
     if not evidence["diagnostic_output_authenticated"]:
         raise PermissionError("Authenticated diagnostic output required")
     # Check the exact tested content binding, even for this synthetic run.
-    if evidence["state"]=="passed":
+    if evidence["state"] in ("passed","failed"):
         request=json.loads(ledger.db.execute("SELECT document FROM correction_requests WHERE child_job=?",(child_job,)).fetchone()[0])
-        verify_candidate(request=request,original_context=original_context,
+        verify_tested_outcome(request=request,original_context=original_context,
             corrective_context=prepared["context"],proposal=proposal,baseline=baseline,
             manifest=manifest,executor_request=executor_request,terminal_envelope=terminal_envelope,
             executor_key=executor_key,receipt_sha256=prepared["receipt_sha256"])
