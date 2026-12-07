@@ -175,11 +175,11 @@ class ReleaseTransaction:
             hashes=self.materialize(commit,files)
             write_atomic(self.current,canonical({"commit":commit,"files":hashes}))
 
-    def recover(self):
+    def recover(self, *, restore_service=None):
         with self.lock():
-            return self._recover()
+            return self._recover(restore_service=restore_service)
 
-    def _recover(self):
+    def _recover(self, *, restore_service=None):
         if not self.journal.exists():
             return {"state":"no_transaction"}
         j=self.read(self.journal)
@@ -189,14 +189,19 @@ class ReleaseTransaction:
             if self.read(self.current)!=expected:
                 raise PermissionError("Terminal transaction pointer mismatch")
             return j
-        if j["state"] not in ("prepared","switch_pending","validation_pending"):
+        if j["state"] not in ("prepared","switch_pending","validation_pending","rollback_pending"):
             raise PermissionError("Unknown transaction state")
         previous=j["previous"]
         self.verify_generation(previous["commit"],previous["files"])
         current=self.read(self.current)
         if current not in (previous,j["next"]):
             raise PermissionError("Unexpected current generation; manual recovery required")
+        j["state"]="rollback_pending"
+        write_atomic(self.journal,canonical(j))
         write_atomic(self.current,canonical(previous))
+        if j.get("service_managed",False):
+            if restore_service is None or restore_service(self.generations/previous["commit"]) is not True:
+                raise PermissionError("Previous service restoration not verified")
         j["state"]="rolled_back"
         write_atomic(self.journal,canonical(j))
         return j
@@ -205,7 +210,7 @@ class ReleaseTransaction:
         """Only fixture callback; no host service or subprocess invocation."""
         return self._install(release,approval,policy=policy,reader=reader,archive=archive,validate=validate)
 
-    def _install(self,release,approval,*,policy,reader,archive,validate):
+    def _install(self,release,approval,*,policy,reader,archive,validate,restore_service=None):
         with self.lock():
             if self.journal.exists():
                 previous_transaction=self.read(self.journal)
@@ -227,7 +232,8 @@ class ReleaseTransaction:
             new={"commit":admission["commit"],"files":hashes}
             self.verify_generation(new["commit"],new["files"])
             j={"state":"prepared","release_sha256":admission["release_sha256"],
-                "previous":old,"next":new,"execution_authorised":False}
+                "previous":old,"next":new,"execution_authorised":False,
+                "service_managed":restore_service is not None}
             write_atomic(self.journal,canonical(j))
             try:
                 j["state"]="switch_pending"
@@ -242,5 +248,5 @@ class ReleaseTransaction:
                 write_atomic(self.journal,canonical(j))
                 return j
             except Exception:
-                self._recover()
+                self._recover(restore_service=restore_service)
                 raise
