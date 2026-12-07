@@ -7,9 +7,9 @@ execution authority is created, even after a successful rehearsal.
 import hashlib
 import json
 import tempfile
-from datetime import timedelta
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from .split_provider_authority import consume_split_grant, _canonical, MODELS
+from .split_provider_authority import consume_split_grant, sign_reserved_correction
+from unittest.mock import patch
 from pathlib import Path
 from .correction_financial_admission import prepare_reservation
 from .gbp_budget import GBPBudget
@@ -64,16 +64,18 @@ def rehearse(ledger, *, fixture_root, child_job, key, owner, channel, now, origi
     # Exercise the actual one-use grant consumer, with an ephemeral key that
     # cannot be trusted by the installed provider worker. Never publish it.
     signer=Ed25519PrivateKey.generate()
-    payload={"version":2,"purpose":"swayz-provider-only-proposal",
-             "job_id":prepared["provider_job"],"base_sha":request["base_sha"],
-             "task_sha256":prepared["context_sha256"],"models":list(MODELS),
-             "request_ids":hold["request_ids"],"reserved_usd":hold["reserved_usd"],
-             "reserved_gbp":hold["reserved_gbp"],"issued_utc":now.isoformat(),
-             "expires_utc":(now+timedelta(minutes=10)).isoformat(),
-             "docker_authorised":False,"github_writes_authorised":False,
-             "live_trading_authorised":False,"retries":0,
-             "stop_generation":stop_generation}
-    grant=_canonical({"payload":payload,"signature":signer.sign(_canonical(payload)).hex()})
+    grants=root/"fixture-grants"
+    grants.mkdir(mode=0o700)
+    budget=GBPBudget(str(gbp_budget_db))
+    try:
+        # CI exercises the actual root signer with disposable storage only.
+        with patch("agent.split_provider_authority.os.geteuid",return_value=0):
+            signed=sign_reserved_correction(prepared=prepared,base_sha=request["base_sha"],
+                budget=budget,signing_key=signer,now=now,output_directory=grants,
+                require_stop_engaged=lambda:None)
+        grant=Path(signed["path"]).read_bytes()
+    finally:
+        budget.close()
     claims=root/"fixture-claims"
     claims.mkdir(mode=0o700,exist_ok=True)
     credentials=root/"fixture-credentials"
