@@ -210,6 +210,8 @@ def provider_command(args, confirmation, *, timeout, context=None):
 
 
 def run_provider(approval, policy, *, context=None):
+    if context is not None and "correction" in context:
+        raise PermissionError("Correction requires dedicated admission; ordinary grant route forbidden")
     if read_policy() != policy or time.time() > approval.expires_at:
         raise PermissionError("Dispatcher disabled or Slack approval expired")
     job = approval.provider_job
@@ -244,6 +246,47 @@ def run_provider(approval, policy, *, context=None):
                                 "AUTHORISE PAID GPT CLAUDE " + job, timeout=150, context=context)
     finally:
         subprocess.run([SYSTEMCTL, "stop", PROOF], timeout=20, check=True)
+
+
+def run_correction_handoff(approval, policy, *, context, baseline, issue_grant,
+                           run_signed_worker, prepare_reviewed, execute_reviewed):
+    """Shared correction orchestration; never called by the preflight route.
+
+    Production adapters must be privileged, pinned and independently approved.
+    The ordinary dispatcher cannot reach this function through Slack input.
+    """
+    if ("correction" not in context or approval.task!=context["description"]
+            or context["receipt_sha256"]!=approval.receipt_sha256
+            or context["stop_generation"]!=policy["stop_generation"]
+            or not re.fullmatch(r"swayzprovider[0-9]{8}c[a-f0-9]{24}",approval.provider_job)
+            or approval.provider_job[-24:]!=approval.slack_job[-24:]
+            or not isinstance(baseline,dict)
+            or set(baseline)!=set(policy["development"]["baseline_files"])
+            or not set(context["editable_files"])<=set(policy["development"]["editable_files"])
+            or any(baseline.get(path)!=code.encode("utf-8") for path,code in context["source_files"].items())):
+        raise PermissionError("Correction handoff scope mismatch")
+    encode_development_context(context)
+    def guard():
+        if read_policy()!=policy or time.time()>approval.expires_at:
+            raise PermissionError("Correction approval expired or policy changed")
+        require_engaged_stop()
+        assert_slack_armed(STOP,policy["stop_generation"])
+    def provider(selected):
+        guard()
+        issued=issue_grant(selected,context)
+        if (issued.get("state"),issued.get("job_id"),issued.get("provider_calls"))!=("grant_published",selected.provider_job,0):
+            raise PermissionError("Correction grant not confirmed")
+        guard()
+        return run_signed_worker(selected,context)
+    def snapshot(selected,fingerprint):
+        guard()
+        return prepare_reviewed(selected,fingerprint,context,baseline)
+    def execute(selected,prepared):
+        guard()
+        return execute_reviewed(selected,prepared,context)
+    guard()
+    return dispatch_once(approval,claims=CLAIMS,run_provider=provider,
+        prepare_reviewed=snapshot,execute_reviewed=execute)
 
 
 def prepare_snapshot(approval, digest, policy, *, context=None, baseline=None):
