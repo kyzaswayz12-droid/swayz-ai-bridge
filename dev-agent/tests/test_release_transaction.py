@@ -122,3 +122,63 @@ class ReleaseTransactionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(PermissionError):
                 ReleaseTransaction(folder)
+
+    def lifecycle(self):
+        from agent.release_lifecycle import ServiceLifecycle
+        adapter=Mock()
+        adapter.stop.return_value=True
+        adapter.start.return_value=True
+        adapter.running_commit.side_effect=[self.old,self.new]
+        return ServiceLifecycle(self.tx,host="droplet-2",target="development-agent",
+                                adapter=adapter,approved_files=frozenset({"agent/example.py"})),adapter
+
+    def lifecycle_install(self,lifecycle):
+        return lifecycle.install(*self.envelopes(self.archive),policy=self.policy,
+                                 reader=self.reader,archive=self.archive)
+
+    def test_lifecycle_switch(self):
+        lifecycle,adapter=self.lifecycle()
+        self.assertEqual(self.lifecycle_install(lifecycle)["state"],"committed")
+        adapter.stop.assert_called_once_with("development-agent")
+        adapter.start.assert_called_once_with("development-agent",self.tx.generations/self.new)
+
+    def test_lifecycle_wrong_running_commit_restores_previous(self):
+        lifecycle,adapter=self.lifecycle()
+        adapter.running_commit.side_effect=[self.old,"c"*40,self.old]
+        with self.assertRaises(PermissionError):
+            self.lifecycle_install(lifecycle)
+        self.assertEqual(self.active(),self.old)
+        self.assertEqual(self.tx.read(self.tx.journal)["state"],"rolled_back")
+        self.assertEqual(adapter.start.call_args_list[-1].args,("development-agent",self.tx.generations/self.old))
+
+    def test_lifecycle_failed_restore_remains_pending(self):
+        lifecycle,adapter=self.lifecycle()
+        adapter.start.side_effect=[False,False,True]
+        adapter.running_commit.side_effect=[self.old,self.old]
+        with self.assertRaises(PermissionError):
+            self.lifecycle_install(lifecycle)
+        self.assertEqual(self.tx.read(self.tx.journal)["state"],"rollback_pending")
+        self.assertEqual(lifecycle.recover()["state"],"rolled_back")
+
+    def test_lifecycle_interruption_recovers_service(self):
+        lifecycle,adapter=self.lifecycle()
+        adapter.start.side_effect=[SimulatedPowerLoss(),True]
+        adapter.running_commit.side_effect=[self.old,self.old]
+        with self.assertRaises(SimulatedPowerLoss):
+            self.lifecycle_install(lifecycle)
+        self.assertEqual(lifecycle.recover()["state"],"rolled_back")
+        self.assertEqual(self.active(),self.old)
+
+    def test_lifecycle_rejects_unreviewed_inventory(self):
+        lifecycle,adapter=self.lifecycle()
+        lifecycle.approved_files=frozenset({"agent/other.py"})
+        with self.assertRaises(PermissionError):
+            self.lifecycle_install(lifecycle)
+        adapter.stop.assert_not_called()
+
+    def test_lifecycle_rejects_wrong_baseline(self):
+        lifecycle,adapter=self.lifecycle()
+        adapter.running_commit.side_effect=["c"*40]
+        with self.assertRaises(PermissionError):
+            self.lifecycle_install(lifecycle)
+        adapter.stop.assert_not_called()
