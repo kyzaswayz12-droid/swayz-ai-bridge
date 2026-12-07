@@ -1,0 +1,40 @@
+[Unit]
+Description=Swayz ARM isolated runtime rehearsal
+ConditionPathExists=/etc/swayz-arm/rehearsal.enabled
+
+[Service]
+Type=simple
+User=swayzrehearsal
+Group=swayzrehearsal
+ExecStart=/usr/bin/python3 -I -B /opt/swayz-arm/rehearsal_entrypoint.py
+WorkingDirectory=/opt/swayz-arm
+Restart=no
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+UMask=0077
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock -/var/lib/docker -/opt/swayz -/var/lib/swayz-executor -/var/lib/swayzcontrol -/etc/swayz-collaboration -/var/lib/swayz-arm-install -/var/lib/swayz-arm-stage -/etc/swayz-arm
+MemoryMax=128M
+TasksMax=8
+RuntimeMaxSec=120
+TimeoutStopSec=10
+
+# No Install section; no automatic activation.
+# This is a rehearsal unit, not a production bridge or trading service.
