@@ -96,6 +96,8 @@ def issue_split_grant(*, job_id, base_sha, openai_card, claude_card,
         if approved != reference_rate(provider, model):
             raise PermissionError("Rate card mismatch")
     fx = load_approved_gbp_per_usd(fx_card, today=now.date())
+    if development_context is not None and "correction" in development_context:
+        raise PermissionError("Corrections require dedicated financial admission; grant issuance disabled")
     task = TASK if development_context is None else encode_development_context(development_context)
     quote = preview_task(task, openai_max_output_tokens=OPENAI_OUTPUT_TOKENS)
     if quote.total_reservation_usd > MAX_USD:
@@ -135,6 +137,67 @@ def issue_split_grant(*, job_id, base_sha, openai_card, claude_card,
     _write_once(grant_path, _canonical(grant))
     return {"state": "signed_grant_prepared", "path": str(grant_path),
             "job_id": job_id, "provider_calls": 0}
+
+
+def sign_reserved_correction(*, prepared, base_sha, budget, signing_key, now,
+                             output_directory, require_stop_engaged):
+    """Sign only an already committed, exact pair. Caller owns root admission.
+
+    Not an approval verifier. The operational entrypoint must independently
+    verify evidence, receipt, protected prices and activation before calling.
+    """
+    if os.geteuid()!=0 or not isinstance(signing_key,Ed25519PrivateKey):
+        raise PermissionError("Root dedicated signer required")
+    now=_clock(now)
+    task=encode_development_context(prepared["context"])
+    job=prepared["provider_job"]
+    child=prepared["child_job"]
+    if (not re.fullmatch(r"swayzprovider[0-9]{8}c[a-f0-9]{24}",job)
+            or not SHA_RE.fullmatch(base_sha) or job[-24:]!=child[-24:]
+            or job[13:21]!=now.strftime("%Y%m%d")
+            or context_digest(task)!=prepared["context_sha256"]
+            or prepared["context"]["receipt_sha256"]!=prepared["receipt_sha256"]
+            or prepared["context"]["correction"]["request_sha256"]!=prepared["request_sha256"]):
+        raise PermissionError("Corrective grant identity mismatch")
+    quote=preview_task(task,openai_max_output_tokens=OPENAI_OUTPUT_TOKENS)
+    fx=prepared["gbp_per_usd"]
+    if (quote.total_reservation_usd>MAX_USD or quote.openai_reservation_usd!=prepared["openai_usd"]
+            or quote.claude_reservation_usd!=prepared["claude_usd"]
+            or not isinstance(fx,Decimal) or not fx.is_finite() or fx<=0):
+        raise PermissionError("Corrective quote mismatch")
+    ids=[job+"-openai",job+"-anthropic"]
+    claim=budget.db.execute("""SELECT provider_job,request_sha256,receipt_sha256,context_sha256,
+        day_utc,openai_request_id,claude_request_id,reserved_usd,reserved_gbp
+        FROM correction_budget_claims WHERE child_job=?""",(child,)).fetchone()
+    day=now.date().isoformat()
+    if (claim is None or claim[:7]!=(job,prepared["request_sha256"],prepared["receipt_sha256"],
+         prepared["context_sha256"],day,*ids) or Decimal(claim[7])!=quote.total_reservation_usd
+         or Decimal(claim[8])!=quote.total_reservation_usd*fx):
+        raise PermissionError("Missing exact consumed approval and reservation pair")
+    rows=budget.db.execute("SELECT request_id,provider,day_utc,reserved_gbp,status,actual_gbp FROM gbp_reservations WHERE request_id IN (?,?)",ids).fetchall()
+    by_id={r[0]:r[1:] for r in rows}
+    for rid,provider,amount in zip(ids,("openai","anthropic"),(quote.openai_reservation_usd,quote.claude_reservation_usd)):
+        row=by_id.get(rid)
+        if row is None or row[:2]!=(provider,day) or Decimal(row[2])!=amount*fx or row[3:]!=("reserved",None):
+            raise PermissionError("Corrective hold not active")
+    directory=_private_dir(output_directory)
+    require_stop_engaged()
+    payload={"version":2,"purpose":"swayz-provider-only-proposal","job_id":job,
+        "base_sha":base_sha,"task_sha256":prepared["context_sha256"],"models":list(MODELS),
+        "request_ids":ids,"reserved_usd":str(quote.total_reservation_usd),
+        "reserved_gbp":str(quote.total_reservation_usd*fx),"issued_utc":now.isoformat(),
+        "expires_utc":(now+timedelta(minutes=10)).isoformat(),"docker_authorised":False,
+        "github_writes_authorised":False,"live_trading_authorised":False,"retries":0,
+        "stop_generation":prepared["context"]["stop_generation"]}
+    grant={"payload":payload,"signature":signing_key.sign(_canonical(payload)).hex()}
+    path=directory/(job+".grant.json")
+    _write_once(path,_canonical(grant))
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return {"state":"signed_grant_prepared","path":str(path),"job_id":job,"provider_calls":0}
 
 
 def consume_split_grant(*, grant_bytes, verification_key, expected_job_id,

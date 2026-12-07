@@ -38,6 +38,9 @@ def dispatch_prepared_offline_job(*, job_id, snapshot, snapshot_root,
                      snapshot_root=str(root), expected_hashes=expected_hashes,
                      signing_key_path=signing_key_path,
                      require_running=require_running)
+    if (scoped_manifest is not None and isinstance(result, dict)
+            and result.get("state") == "failed" and result.get("cleanup_verified") is True):
+        return {"state":"failed","cleanup_verified":True}
     if not isinstance(result, dict) or result.get("state") != "passed" or result.get("cleanup_verified") is not True:
         return {"state": "blocked", "cleanup_verified": False}
     require_running()
