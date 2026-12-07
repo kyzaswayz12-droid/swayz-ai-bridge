@@ -125,3 +125,47 @@ class RehearsalTests(unittest.TestCase):
     def test_tampered_executor_output_rejected(self):
         with self.assertRaises(PermissionError):
             rehearse(self.ledger,**{**self.args,"journal_record":("passed",0,"forged")})
+
+
+    def test_failed_child_requires_paired_billing_before_second_plan(self):
+        args=self.args
+        excerpt="FAIL: threshold\nAssertionError: mismatch\nRan 2 tests in 0.01s\nFAILED (failures=1)"
+        record=("failed",1,excerpt)
+        identity=args["execution_identity"]
+        key=args["executor_key"]
+        terminal=sign_terminal({**identity,"state":"failed","cleanup_verified":True,
+            "docker_executed":True,"exit_code":1,
+            "output_sha256":hashlib.sha256(excerpt.encode()).hexdigest()},key)
+        result=rehearse(self.ledger,**{**args,"terminal_envelope":terminal,"journal_record":record})
+        self.assertEqual(result["state"],"failed")
+        child=args["child_job"]
+        provider=args["manifest"]["provider_job"]
+        ev=collect_failure(terminal,key,identity=identity,journal_record=record)
+        independent=args["predecessor"]["adjudication_key"]
+        adjudication=dict(job_id=child,terminal_sha256=ev["terminal_sha256"],
+            journal_sha256=ev["journal_sha256"],
+            failed_proposal_sha256=args["simulated_proposal"]["proposal_sha256"],
+            original_context_sha256=digest(args["original_context"]),
+            base_sha=identity["commit_sha"],provider_job=provider,
+            category="test_assertion_failure",security_reviewed=True,reviewed_at=1001)
+        check=dict(envelope=terminal,executor_key=key,identity=identity,journal_record=record,
+            adjudication=adjudication,signature=hmac.new(independent,ADJ_DOMAIN+raw(adjudication),hashlib.sha256).hexdigest(),
+            adjudication_key=independent,predecessor_provider_job=provider,
+            now=args["now"],gbp_budget_db=args["gbp_budget_db"])
+        with self.assertRaises(PermissionError):
+            verify_eligibility(**check)
+        receipt=self.ledger.db.execute("SELECT receipt_sha256 FROM correction_receipts WHERE child_job=?",(child,)).fetchone()[0]
+        self.budget.reconcile_correction_pair(child_job=child,receipt_sha256=receipt,
+            costs={"openai":Decimal("0"),"anthropic":Decimal("0")},evidence_sha256="9"*64)
+        eligibility=verify_eligibility(**check)
+        self.assertEqual(eligibility.evidence_sha256,ev["terminal_sha256"])
+        second=prepare_correction_request(self.ledger,evidence=eligibility,child_job="slack-"+"2"*24,
+            base_sha=identity["commit_sha"],original_context=args["original_context"],
+            failed_proposal_sha256=args["simulated_proposal"]["proposal_sha256"])
+        self.assertEqual(second["attempt"],2)
+        self.assertEqual(second["root_job"],args["predecessor"]["identity"]["job_id"])
+        self.assertFalse(second["execution_authorised"])
+        with self.assertRaises(PermissionError):
+            prepare_correction_request(self.ledger,evidence=eligibility,child_job="slack-"+"3"*24,
+                base_sha=identity["commit_sha"],original_context=args["original_context"],
+                failed_proposal_sha256=args["simulated_proposal"]["proposal_sha256"])
