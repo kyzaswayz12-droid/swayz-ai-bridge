@@ -18,6 +18,7 @@ from agent.development_provider_context import (
 )
 from agent.reviewed_provider_snapshot import SLACK_JOB, load_reviewed_plan
 from agent.slack_provider_status import MAX_PATCH_BYTES, publish_review_patch
+from agent.slack_provider_dispatch import _publish_once
 from agent.snapshot_reverification import verify_snapshot_before_execution
 from agent.worker_snapshot import prepare_readonly_snapshot
 from deployment.swayz_one_shot_window import CONFIG, protected_json
@@ -153,6 +154,17 @@ def prepare(args, *, development_context=None, baseline_files=None):
         os.link(pending, metadata)
     finally:
         os.unlink(pending)
+    # Retain the exact reviewed manifest alongside the protected executor
+    # metadata. A later failure must not depend on reconstructing it from
+    # mutable provider checkpoints.
+    _publish_once(METADATA_ROOT, args.job + ".manifest.json", manifest, mode=0o600)
+    if development_context is not None:
+        proposal = {"base_sha":plan.base_sha,"branch":plan.branch,
+                    "changes":[{"path":c.path,"content":c.content} for c in plan.changes],
+                    "proposal_sha256":plan.proposal_sha256}
+        _publish_once(METADATA_ROOT, args.job + ".context.json",
+                      json.loads(encode_development_context(development_context)), mode=0o600)
+        _publish_once(METADATA_ROOT, args.job + ".proposal.json",proposal,mode=0o600)
     return {"state": "awaiting_operator_approval", "metadata": str(metadata),
             "job_id": args.job, "base_sha": plan.base_sha, "image_digest": args.image_digest,
             "manifest_sha256": manifest_sha, **manifest}

@@ -22,7 +22,7 @@ from .executor_ledger_compatibility import verify_executor_ledger
 
 
 def preflight(ledger, *, child_job, key, owner, channel, now,
-              original_context, gbp_budget_db, approved_fx):
+              original_context, gbp_budget_db, approved_fx, corrective_context=None):
     if not isinstance(child_job,str) or not JOB.fullmatch(child_job):
         raise ValueError("Invalid correction identity")
     if not isinstance(key,bytes) or len(key)<32:
@@ -67,16 +67,26 @@ def preflight(ledger, *, child_job, key, owner, channel, now,
     task=encode_development_context(original_context)
     if hashlib.sha256(task.encode("ascii")).hexdigest()!=document["original_context_sha256"]:
         raise PermissionError("Original context mismatch")
+    if corrective_context is not None:
+        task=encode_development_context(corrective_context)
+        corrected=json.loads(task)
+        if (corrected.get("correction",{}).get("request_sha256")!=claimed
+                or corrected["receipt_sha256"]!=row[4]):
+            raise PermissionError("Corrective context identity mismatch")
     quote=preview_task(task,openai_max_output_tokens=OPENAI_OUTPUT_TOKENS)
     if quote.total_reservation_usd>Decimal("0.05"):
         raise PermissionError("USD reservation exceeds correction ceiling")
     path=Path(gbp_budget_db)
     verify_executor_ledger(str(path),"budget")
     day=now.astimezone(timezone.utc).date().isoformat()
-    provider_ids=[child_job+"-openai",child_job+"-anthropic"]
+    provider_job="swayzprovider"+now.astimezone(timezone.utc).strftime("%Y%m%d")+"c"+child_job[6:]
+    provider_ids=[provider_job+"-openai",provider_job+"-anthropic"]
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='correction_budget_claims'").fetchone():
+            if db.execute("SELECT 1 FROM correction_budget_claims WHERE child_job=? OR request_sha256=? OR receipt_sha256=?",(child_job,claimed,row[4])).fetchone():
+                raise PermissionError("Correction approval already consumed")
         if db.execute("SELECT 1 FROM gbp_reservations WHERE request_id IN (?,?)",provider_ids).fetchone():
             raise PermissionError("Correction provider identity already reserved")
         rows=db.execute("SELECT reserved_gbp,status,actual_gbp FROM gbp_reservations WHERE day_utc=?",(day,)).fetchall()

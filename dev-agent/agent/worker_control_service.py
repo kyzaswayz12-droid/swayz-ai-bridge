@@ -104,6 +104,15 @@ class WorkerControlService:
                 task=request["task"], now=datetime.now(timezone.utc))
             return {"action": "develop", "job_id": job_id, "state": "queued"}
         if action == "job_status":
+            if self.correction_db is not None and request["job_id"].startswith("slack-"):
+                from .correction_receipt_inbox import contains_receipt
+                if contains_receipt(self.correction_db,request["job_id"]):
+                    # Correction status must originate from privileged publication.
+                    # The service-owned journal alone cannot certify correction success.
+                    from .slack_provider_status import read_correction_outcome
+                    outcome=read_correction_outcome(request["job_id"])
+                    return {"action":"job_status","job_id":request["job_id"],
+                            **(outcome if outcome is not None else {"state":"held","correction":True})}
             record = self.journal.status(request["job_id"])
             state = record[0] if record else "not_found"
             if state == "not_found" and self.task_db:

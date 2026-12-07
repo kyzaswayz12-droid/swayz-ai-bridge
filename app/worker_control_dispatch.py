@@ -79,6 +79,7 @@ def dispatch_bridge_control(payload, settings, store, now, *, remote_client=None
                 raise ValueError("Correction approval unconfirmed")
             if result["execution_authorised"] is not False:
                 raise ValueError("Unexpected execution authority")
+            store.register_job_report(child, action.channel, action.thread_ts)
             return Reply(action.channel, action.thread_ts,
                          f"Correction receipt received for {child}, USD 0.05 cap. Awaiting privileged verification. Execution remains disabled.")
         if operation in ("approve", "run"):

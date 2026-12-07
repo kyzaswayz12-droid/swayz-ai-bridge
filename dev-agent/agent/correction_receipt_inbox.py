@@ -68,3 +68,21 @@ def transfer_receipt(path,ledger,*,child_job,key,owner,channel,now):
     if json.loads(row[0]).get("child_job")!=child_job:
         raise PermissionError("Receipt identity mismatch")
     return accept_receipt(ledger,*row,key=key,owner=owner,channel=channel,now=now)
+
+
+def contains_receipt(path,child_job):
+    """Read-only routing hint, never an approval or execution authority."""
+    if not isinstance(child_job,str) or not JOB.fullmatch(child_job):
+        return False
+    p=Path(path)
+    if not p.is_absolute() or p.resolve()!=p or not p.is_file():
+        raise PermissionError("Correction inbox unavailable")
+    with closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA trusted_schema=OFF")
+        row=db.execute("SELECT type FROM sqlite_master WHERE name='incoming_correction_receipts'").fetchone()
+        if row is None:
+            return False
+        if row!=("table",):
+            raise PermissionError("Invalid receipt inbox schema")
+        return db.execute("SELECT 1 FROM incoming_correction_receipts WHERE child_job=?",(child_job,)).fetchone() is not None
