@@ -165,6 +165,17 @@ async def process_worker_control(payload, settings, store, now, validated_action
         await post_message(action.channel, action.thread_ts, action.text)
 
 
+async def process_arm_decision(body,timestamp,signature,channel,thread,now):
+    from app.arm_release_transport import submit_decision
+    try:
+        result=await asyncio.to_thread(submit_decision,body,timestamp,signature,env=os.environ,now=now)
+        message=("Release approval recorded; independent installation signature required. Nothing installed."
+                 if result["state"]=="approved_pending_independent_signature" else "Release rejected. Nothing installed.")
+    except Exception:
+        message="ARM release decision NOT confirmed. No installation authorised by this response."
+    await post_message(channel,thread,message,plain_text=True)
+
+
 @app.get("/health")
 async def health():
     return {"ok": True}
@@ -183,6 +194,20 @@ async def slack_events(request: Request, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=400, detail="Invalid JSON")
     if isinstance(payload, dict) and payload.get("type") == "url_verification":
         return {"challenge": str(payload.get("challenge", ""))}
+    event=payload.get("event") if isinstance(payload,dict) else None
+    text=event.get("text") if isinstance(event,dict) else None
+    if isinstance(text,str) and text.strip().lower().startswith("swayz release"):
+        # Never fall through to generic model or worker commands.
+        if (os.environ.get("SWAYZ_ARM_SLACK_ENABLED")=="1"
+                and payload.get("team_id")==os.environ.get("SWAYZ_ARM_TEAM")
+                and event.get("type")=="message" and not event.get("bot_id") and not event.get("subtype")
+                and event.get("user")==os.environ.get("SWAYZ_ARM_OWNER")
+                and event.get("channel")==os.environ.get("SWAYZ_ARM_CHANNEL")
+                and isinstance(event.get("ts"),str)):
+            background_tasks.add_task(process_arm_decision,body,
+                request.headers.get("x-slack-request-timestamp",""),
+                request.headers.get("x-slack-signature",""),event["channel"],event["ts"],int(time.time()))
+        return {"ok":True}
     settings = Settings.from_env(os.environ)
     store = get_store()
     now = time.time()
