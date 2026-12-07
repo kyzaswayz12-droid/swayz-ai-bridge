@@ -89,3 +89,34 @@ def retrieve_approved_archive(reader,admission):
     if len(archive)!=admission["artifact_bytes"] or hashlib.sha256(archive).hexdigest()!=admission["artifact_sha256"]:
         raise PermissionError("Built archive differs from independently signed release")
     return archive
+
+
+def retrieve_and_stage(release,approval,*,policy,reader,staging_root):
+    """Verify signed scope and CI before fetching any source; never execute it."""
+    import os
+    import tempfile
+    from pathlib import Path
+    from .release_authority import verify_admission
+    from .release_staging import verify_ci,stage_release
+    admission=verify_admission(release,approval,**policy)
+    verify_ci(admission,reader)
+    root=Path(staging_root)
+    if not root.is_absolute() or root.resolve()!=root or not root.is_dir():
+        raise PermissionError("Private staging root required")
+    info=root.stat()
+    if info.st_uid!=os.geteuid() or info.st_mode&0o077:
+        raise PermissionError("Private staging root required")
+    if os.path.lexists(root/admission["release_sha256"]):
+        raise FileExistsError("Release already staged")
+    data=retrieve_approved_archive(reader,admission)
+    # Temporary file remains private and is removed on all exit paths.
+    with tempfile.TemporaryDirectory(prefix=".retrieve-",dir=root) as folder:
+        artifact=Path(folder)/"release.zip"
+        fd=os.open(artifact,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,"wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        # Stage verifies signatures, CI and archive digest again.
+        return stage_release(release,approval,policy=policy,reader=reader,
+                             artifact=artifact,staging_root=root)
