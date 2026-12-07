@@ -24,7 +24,7 @@ def prepare_offline_executor_request(*, job_id, commit_sha, manifest_sha256,
                                      snapshot, snapshot_root, expected_hashes,
                                      image_digest, approved_images, queue_db,
                                      job_db, journal_db, stop_db, signing_key_file,
-                                     request_directory, now=None):
+                                     request_directory, now=None, scoped=False):
     """Prepare one root-protected request; never start or authorise execution."""
     if os.geteuid() != 0:
         raise PermissionError("Privileged operator required")
@@ -33,7 +33,7 @@ def prepare_offline_executor_request(*, job_id, commit_sha, manifest_sha256,
     if not isinstance(approved_images, frozenset) or image_digest not in approved_images:
         raise PermissionError("Image not independently approved")
     guard = PersistentStopGuard(stop_db)
-    guard.require_running()
+    guard.require_running(job_id=job_id, manifest=manifest_sha256 if scoped else None, scoped_only=scoped)
     root, snap = Path(snapshot_root), Path(snapshot)
     if not root.is_absolute() or root.is_symlink() or snap != root / job_id:
         raise PermissionError("Unexpected snapshot path")
@@ -81,8 +81,10 @@ def prepare_offline_executor_request(*, job_id, commit_sha, manifest_sha256,
         "expected_hashes": expected_hashes, "image_digest": image_digest,
         "now": (now or datetime.now(timezone.utc)).isoformat(),
     }
+    if scoped:
+        request["scoped"] = True
     payload = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
-    guard.require_running()
+    guard.require_running(job_id=job_id, manifest=manifest_sha256 if scoped else None, scoped_only=scoped)
     target = inbox / (job_id + ".json")
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:

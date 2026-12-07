@@ -1,5 +1,6 @@
 """Bridge-local TLS authenticated control client. No Docker privileges."""
 import hashlib
+from .completion_reporting import PROVIDER_FAILURE_MESSAGES
 import hmac
 import json
 import re
@@ -25,10 +26,10 @@ class RemoteControlClient:
         self.key = key
         self.ca_file = str(path)
 
-    def request(self, action, *, job_id=None, task=None):
-        if action not in ("status", "stop", "job_status", "develop", "stage"):
+    def request(self, action, *, job_id=None, task=None, approval=None):
+        if action not in ("status", "suggest", "stop", "job_status", "develop", "stage", "approve_label_validator", "approve_development", "approve_correction"):
             raise PermissionError("Unsupported control action")
-        if action in ("job_status", "develop", "stage"):
+        if action in ("job_status", "develop", "stage", "approve_label_validator", "approve_development", "approve_correction"):
             if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
                 raise ValueError("Invalid job ID")
         elif job_id is not None:
@@ -42,8 +43,16 @@ class RemoteControlClient:
                    "nonce": secrets.token_hex(16), "timestamp": int(time.time())}
         if action in ("develop", "stage"):
             payload["task"] = task.strip()
+        if action in ("approve_label_validator", "approve_development", "approve_correction"):
+            if not isinstance(approval, dict):
+                raise ValueError("Slack approval required")
+            payload["approval"] = approval
+        elif approval is not None:
+            raise ValueError("Unexpected Slack approval")
         body = json.dumps(payload,
                           sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+        if len(body) > 1024:
+            raise ValueError("Control request exceeds size limit")
         signature = hmac.new(self.key, b"SWAYZ-CONTROL-V1\0" + body,
                              hashlib.sha256).hexdigest()
         with httpx.Client(verify=self.ca_file, trust_env=False, timeout=5,
@@ -58,10 +67,19 @@ class RemoteControlClient:
         if action in ("status", "stop") and type(data.get("stopped")) is not bool:
             raise ValueError("Invalid worker stop state")
         if action == "job_status" and (data.get("job_id") != job_id or
-                                       data.get("state") not in ("not_found", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked")):
+                                       data.get("state") not in ({"not_found", "held", "queued", "claimed", "done", "admitted", "running", "passed", "failed", "blocked"} | PROVIDER_FAILURE_MESSAGES.keys())):
             raise ValueError("Invalid worker job state")
+        if action == "job_status" and "review_patch" in data:
+            review = data["review_patch"]
+            if (data["state"] != "passed" or data.get("cleanup_verified") is not True
+                    or not isinstance(review, dict) or set(review) != {"base_sha", "patch"}
+                    or not isinstance(review["base_sha"], str) or not re.fullmatch(r"[a-f0-9]{40}", review["base_sha"])
+                    or not isinstance(review["patch"], str) or not 0 < len(review["patch"].encode("utf-8")) <= 3000):
+                raise ValueError("Invalid worker review patch")
         if action == "develop" and (data.get("job_id") != job_id or data.get("state") != "queued"):
             raise ValueError("Development admission not confirmed")
-        if action == "stage" and (data.get("job_id") != job_id or data.get("state") != "held"):
+        if action in ("stage", "approve_label_validator", "approve_development") and (data.get("job_id") != job_id or data.get("state") != "held"):
             raise ValueError("Held staging not confirmed")
+        if action == "approve_correction" and (data.get("job_id") != job_id or data.get("state") != "receipt_pending_privileged_verification" or data.get("request_sha256") != approval.get("request_sha256") or data.get("execution_authorised") is not False):
+            raise ValueError("Correction receipt not confirmed")
         return data

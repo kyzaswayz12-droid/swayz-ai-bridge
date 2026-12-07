@@ -7,16 +7,17 @@ from agent.supervised_lifecycle_adapter import run_supervised_lifecycle
 
 
 class FakeTransport:
-    def __init__(self, *, timeout=False, inspect_stderr=None):
+    def __init__(self, *, timeout=False, inspect_stderr=None, test_summary=""):
         self.calls = []
         self.timeout = timeout
+        self.test_summary = test_summary
         self.inspect_stderr = inspect_stderr
     def __call__(self, argv, **kwargs):
         self.calls.append(tuple(argv))
         if argv[1] == "run":
             if self.timeout:
                 raise subprocess.TimeoutExpired(argv, 1)
-            return SimpleNamespace(returncode=0, stdout="OK", stderr="")
+            return SimpleNamespace(returncode=0, stdout="OK", stderr=self.test_summary)
         if argv[1] == "kill":
             return SimpleNamespace(returncode=1, stdout="", stderr="not running")
         if argv[1] == "inspect":
@@ -46,6 +47,16 @@ class SupervisedLifecycleAdapterTests(unittest.TestCase):
         self.assertEqual(result.state, "passed")
         self.assertTrue(result.cleanup_verified)
         self.assertEqual([c[1] for c in transport.calls], ["run", "kill", "inspect"])
+
+    def test_scoped_run_requires_positive_test_count(self):
+        for summary, state in (("Ran 0 tests in 0.001s", "blocked"),
+                               ("Ran 1 test in 0.001s", "passed")):
+            with self.subTest(summary=summary):
+                result = run_supervised_lifecycle(
+                    self.plan, transport=FakeTransport(test_summary=summary),
+                    daemon_probe=lambda: True, require_tests=True)
+                self.assertEqual(result.state, state)
+                self.assertTrue(result.cleanup_verified)
 
     def test_daemon_unhealthy_blocks_success(self):
         result = run_supervised_lifecycle(self.plan, transport=FakeTransport(),

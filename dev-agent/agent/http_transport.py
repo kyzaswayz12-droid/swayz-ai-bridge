@@ -3,6 +3,7 @@
 Only fixed vendor origins are allowed. No arbitrary model-supplied URLs.
 """
 import json
+import socket
 import urllib.request
 import urllib.error
 
@@ -16,12 +17,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("Provider redirects forbidden")
 
 def provider_transport(provider: str, payload: dict, api_key: str, *,
-                       opener=None, timeout=20) -> bytes:
+                       opener=None, timeout=60) -> bytes:
     if provider not in ENDPOINTS:
         raise ValueError("Unknown provider")
     if not isinstance(api_key,str) or not api_key.strip() or "\r" in api_key or "\n" in api_key:
         raise ValueError("Invalid credential")
-    if type(timeout) not in (int,float) or not 1 <= timeout <= 30:
+    if type(timeout) not in (int,float) or not 1 <= timeout <= 60:
         raise ValueError("Invalid provider timeout")
     data=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode("utf-8")
     if len(data)>131072:
@@ -40,7 +41,13 @@ def provider_transport(provider: str, payload: dict, api_key: str, *,
             # which might contain provider or user-controlled sensitive data.
             body=response.read(1024*1024+1)
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"Provider HTTP status {exc.code}") from None
+        raise RuntimeError(f"Provider HTTP status {exc.code} ({provider})") from None
+    except (TimeoutError, socket.timeout):
+        raise RuntimeError(f"Provider timeout ({provider})") from None
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            raise RuntimeError(f"Provider timeout ({provider})") from None
+        raise RuntimeError(f"Provider network error ({provider})") from None
     if not isinstance(body,bytes) or len(body)>1024*1024:
         raise ValueError("Provider response too large")
     return body

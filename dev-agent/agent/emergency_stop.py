@@ -21,6 +21,10 @@ class EmergencyStop:
             stopped INTEGER NOT NULL CHECK(stopped IN (0,1))
         )""")
         self.db.execute("INSERT OR IGNORE INTO agent_control(id,stopped) VALUES(1,1)")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS stop_generation(
+            id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL
+        )""")
+        self.db.execute("INSERT OR IGNORE INTO stop_generation VALUES(1,0)")
 
     def is_stopped(self) -> bool:
         row=self.db.execute("SELECT stopped FROM agent_control WHERE id=1").fetchone()
@@ -36,6 +40,9 @@ class EmergencyStop:
             row=self.db.execute("UPDATE agent_control SET stopped=1 WHERE id=1")
             if row.rowcount != 1:
                 raise ValueError("Missing control record")
+            generation = self.db.execute("UPDATE stop_generation SET generation=generation+1 WHERE id=1")
+            if generation.rowcount != 1:
+                raise ValueError("Missing stop generation")
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
@@ -51,6 +58,9 @@ class EmergencyStop:
             row=self.db.execute("UPDATE agent_control SET stopped=0 WHERE id=1")
             if row.rowcount != 1:
                 raise ValueError("Missing control record")
+            generation = self.db.execute("UPDATE stop_generation SET generation=generation+1 WHERE id=1")
+            if generation.rowcount != 1:
+                raise ValueError("Missing stop generation")
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")

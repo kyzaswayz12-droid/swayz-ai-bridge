@@ -36,13 +36,16 @@ def main():
         root = Path(temp)
         root.chmod(0o755)
         workspace = root / "job1"
-        tests = workspace / "tests"
+        tests = workspace / "dev-agent" / "tests"
         tests.mkdir(parents=True)
+        package_marker = tests / "__init__.py"
+        package_marker.write_bytes((Path(__file__).parent / "tests" / "__init__.py").read_bytes())
+        package_marker.chmod(0o444)
         test_file = tests / "test_smoke.py"
         test_file.write_text(
             "import unittest\n"
             "class Smoke(unittest.TestCase):\n"
-            "    def test_ok(self): self.assertEqual(2 + 2, 4)\n"
+            "    def test_addition(self): self.assertEqual(2 + 2, 4)\n"
         )
         test_file.chmod(0o444)
         tests.chmod(0o555)
@@ -55,7 +58,8 @@ def main():
         transport = build_guarded_transport(plan, server_control_db=str(db_path))
         result = run_supervised_lifecycle(
             plan, transport=transport, daemon_probe=transport.daemon_healthy)
-        if result.state != "passed" or not result.cleanup_verified:
+        if (result.state != "passed" or not result.cleanup_verified
+                or "test_addition (" not in result.output):
             # CI uses only disposable test data; report failure evidence without
             # relaxing cleanup checks or printing credentials.
             print("SWAYZ_CI_DOCKER_STATE", result.state)
