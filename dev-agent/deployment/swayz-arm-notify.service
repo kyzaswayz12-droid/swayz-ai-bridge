@@ -1,0 +1,31 @@
+[Unit]
+Description=Swayz ARM verified notification delivery
+ConditionPathExists=/etc/swayz-arm/notification-policy.json
+
+[Service]
+Type=oneshot
+User=swayzarmnotify
+Group=swayzarmnotify
+ExecStart=/usr/bin/python3 -I -B /opt/swayz-arm/arm_notify_entrypoint.py
+LoadCredential=slack-token:/etc/swayz-arm/slack-notification-token
+StateDirectory=swayz-arm-notify
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock -/var/lib/docker -/opt/swayz -/var/lib/swayz-executor -/var/lib/swayzcontrol -/var/lib/swayz-arm-install -/var/lib/swayz-arm-stage -/etc/swayz-collaboration
+ReadWritePaths=/var/lib/swayz-arm-notify
+TimeoutStartSec=30
+MemoryMax=128M
+TasksMax=8
