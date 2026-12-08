@@ -22,7 +22,7 @@
 <section class="card"><p class="label">Installation</p><h3>Disabled</h3><p>Owner security gate closed</p></section>
 </div>
 <section class="card review"><p class="eyebrow">RELEASE REVIEW</p><h2>No verified release loaded</h2><p>Only independently signed releases can appear here. Passkey approval must be bound to the exact release and host.</p><button disabled>Approve with passkey</button><button class="secondary" disabled>Reject release</button></section>
-<section class="card"><h2>Security</h2><p>Passkey enrolment and release authorisation are not connected. This development interface cannot install software, issue commands or change trading controls.</p><p id="install-info" role="status">Home Screen installation requires secure HTTPS hosting.</p></section>
+<section class="card"><h2>Security</h2><p>This interface cannot install software, issue commands or change trading controls.</p><form id="enrollment" hidden><label for="setup-secret">Private one-time setup code</label><input id="setup-secret" type="password" autocomplete="off" required maxlength="128"><button id="register" type="submit">Register owner passkey</button></form><p id="install-info" role="status">Home Screen installation requires secure HTTPS hosting.</p></section>
 </main>
 <footer>Development preview · No live connection</footer>
 </body>
