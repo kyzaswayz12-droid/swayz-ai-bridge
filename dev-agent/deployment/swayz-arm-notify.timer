@@ -1,0 +1,10 @@
+[Unit]
+Description=Swayz ARM notification delivery timer
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+Unit=swayz-arm-notify.service
+Persistent=false
+
+# No Install section; explicit operational acceptance required.
