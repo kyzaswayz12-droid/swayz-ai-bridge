@@ -53,7 +53,12 @@ class WebAuthnVerifier:
                 expected_challenge=expected_challenge,expected_rp_id=expected_rp_id,
                 expected_origin=expected_origin,credential_public_key=self.key,
                 credential_current_sign_count=row[1],require_user_verification=True)
-            if result.credential_id!=self.id or result.user_verified is not True:
+            # Version 2.2.0 enforces UV inside verify_authentication_response.
+            # Independently inspect the signed authenticator UV flag as well.
+            auth_data=decode(response["authenticatorData"])
+            if len(auth_data)<37 or not (auth_data[32]&0x04):
+                raise PermissionError("Owner verification flag missing")
+            if result.credential_id!=self.id:
                 raise PermissionError("Owner not verified")
             if not self.allow_synced and (result.credential_device_type.value!="single_device"
                                          or result.credential_backed_up):
