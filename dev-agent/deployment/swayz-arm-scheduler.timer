@@ -1,0 +1,10 @@
+[Unit]
+Description=Swayz ARM proposal preparation timer
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+Unit=swayz-arm-scheduler.service
+Persistent=false
+
+# No Install section. Operator acceptance and explicit start required.

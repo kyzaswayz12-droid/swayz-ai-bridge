@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101114">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Swayz Release Manager</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./style.css">
+<script src="./app.js" defer></script>
+</head>
+<body>
+<header><div class="brand"><span class="mark">S</span><div><h1>SWAYZ</h1><p>Release Manager</p></div></div><span class="pill" id="connection">Not connected</span></header>
+<main>
+<section class="intro"><p class="eyebrow">OWNER CONTROL</p><h2>Infrastructure overview</h2><p>Independent release review and approval.</p></section>
+<div class="grid">
+<section class="card"><p class="label">Development server</p><h3>Unavailable</h3><p>Host verification required</p></section>
+<section class="card"><p class="label">Slack bridge</p><h3>Unavailable</h3><p>Host verification required</p></section>
+<section class="card"><p class="label">Pending releases</p><h3>Unknown</h3><p>Review API not connected</p></section>
+<section class="card"><p class="label">Installation</p><h3>Disabled</h3><p>Owner security gate closed</p></section>
+</div>
+<section class="card review"><p class="eyebrow">RELEASE REVIEW</p><h2>No verified release loaded</h2><p>Only independently signed releases can appear here. Passkey approval must be bound to the exact release and host.</p><button disabled>Approve with passkey</button><button class="secondary" disabled>Reject release</button></section>
+<section class="card"><h2>Security</h2><p>This interface cannot install software, issue commands or change trading controls.</p><form id="enrollment" hidden><label for="setup-secret">Private one-time setup code</label><input id="setup-secret" type="password" autocomplete="off" required maxlength="128"><button id="register" type="submit">Register owner passkey</button></form><p id="install-info" role="status">Home Screen installation requires secure HTTPS hosting.</p></section>
+</main>
+<footer>Development preview · No live connection</footer>
+</body>
+</html>
