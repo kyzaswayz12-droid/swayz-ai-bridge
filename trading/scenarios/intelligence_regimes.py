@@ -3,6 +3,7 @@ from collections import defaultdict
 from hashlib import sha256
 from .intelligence_evidence import canonical
 from . import intelligence_models as baseline
+from . import intelligence_cross_market as cross_market
 
 
 def regime(inputs):
@@ -31,7 +32,7 @@ def fit(rows, cutoff):
     artifact = dict(version="registered-regime-v1", cutoff=cutoff,
                     scope=base["scope"], baseline=base, specialists=specialists,
                     unknown_regime_n=sum(regime(r["inputs"]) is None for r in rows),
-                    promotion_eligible=False)
+                    promotion_eligible=False, cross_market=cross_market.fit(rows, cutoff))
     artifact["model_id"] = sha256(canonical(artifact).encode()).hexdigest()
     return artifact
 
@@ -48,7 +49,10 @@ def evaluate(model, rows):
         a = baseline.evaluate(model["baseline"], matched)
         b = baseline.evaluate(specialist, matched)
         comparisons[key] = dict(n=len(matched), baseline=a, challenger=b)
-    return dict(model_id=model["model_id"], baseline=overall,
+    result = dict(model_id=model["model_id"], baseline=overall,
                 comparisons=comparisons,
                 unmatched_n=len(rows)-sum(x["n"] for x in comparisons.values()),
                 descriptive_only=True,promotion_eligible=False)
+    if "cross_market" in model:
+        result["cross_market"] = cross_market.evaluate(model["cross_market"], rows)
+    return result
