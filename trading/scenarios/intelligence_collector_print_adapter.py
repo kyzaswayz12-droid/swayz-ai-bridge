@@ -51,8 +51,17 @@ def load_segment(directory,manifest,as_of):
     if len(raw)>MAX_BYTES:
         raise ValueError("expanded archive too large")
     rows=csv.DictReader(io.StringIO(raw.decode("utf-8")))
-    required={"exchange","symbol","local_timestamp","id","side","price","amount"}
-    if not required.issubset(rows.fieldnames or []):
+    required={"exchange","symbol","local_timestamp","price","amount"}
+    fields=set(rows.fieldnames or [])
+    if not required.issubset(fields):
+        raise ValueError("unsupported trade CSV schema")
+    if {"trade_id","aggressor_side"}.issubset(fields):
+        if convention!="aggressor":
+            raise ValueError("normalized collector schema requires aggressor convention")
+        id_field,side_field="trade_id","aggressor_side"
+    elif {"id","side"}.issubset(fields):
+        id_field,side_field="id","side"
+    else:
         raise ValueError("unsupported trade CSV schema")
     result=[]
     last=start
@@ -67,13 +76,15 @@ def load_segment(directory,manifest,as_of):
         if row["exchange"]!=venue or symbol!=("BTC-USD" if venue=="coinbase" else "XBT-USD"):
             raise ValueError("unexpected trade identity")
         price,qty=map(number,(row["price"],row["amount"]))
-        side=row["side"]
-        if price<=0 or qty<=0 or side not in ("buy","sell") or not row["id"]:
+        side=row[side_field]
+        if price<=0 or qty<=0 or side not in ("buy","sell","") or not row[id_field]:
             raise ValueError("invalid trade record")
-        if convention=="maker":
+        if not side:
+            side="unknown"
+        elif convention=="maker":
             side="sell" if side=="buy" else "buy"
         result.append(dict(venue=venue,pair="BTC-USD",population="paper",
-            trade_id=row["id"],received_us=at,observed_us=observed,
+            trade_id=row[id_field],received_us=at,observed_us=observed,
             price=str(price),quantity=str(qty),aggressor_side=side,
             evidence_ref=sha+":"+str(idx+2)))
     return result
