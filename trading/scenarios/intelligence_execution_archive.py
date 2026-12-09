@@ -37,7 +37,7 @@ def guard(research,source,dst):
     if dst.execute("PRAGMA query_only").fetchone()[0]:
         raise ValueError("destination must be writable")
     existing={r[0] for r in dst.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if existing-set((*TABLES,"execution_archive_cursor")):
+    if existing-set((*TABLES,"execution_archive_cursor","execution_pending_marks")):
         raise ValueError("destination must be a dedicated execution archive")
 
 
@@ -50,6 +50,18 @@ def setup(dst):
         payload TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(venue,at))""")
     dst.execute("""CREATE TABLE IF NOT EXISTS execution_archive_cursor(
         id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL, venue TEXT NOT NULL)""")
+    # Maintain a dedicated work queue instead of rebuilding the union of every
+    # historical entry and exit on each tick. Reconcile existing archives once.
+    if not dst.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_pending_marks'").fetchone():
+        dst.execute("""CREATE TABLE execution_pending_marks(
+            at INTEGER NOT NULL, venue TEXT NOT NULL, PRIMARY KEY(at,venue)) WITHOUT ROWID""")
+        dst.execute("""INSERT INTO execution_pending_marks
+            WITH times(at) AS (SELECT entry_at FROM execution_registrations
+                UNION SELECT due_at FROM execution_registrations),
+            venues(venue) AS (VALUES ('coinbase'),('kraken'))
+            SELECT times.at,venues.venue FROM times CROSS JOIN venues
+            LEFT JOIN execution_book_marks m ON m.at=times.at AND m.venue=venues.venue
+            WHERE m.at IS NULL""")
     for table in TABLES:
         key="seq=NEW.seq" if table==TABLES[0] else "venue=NEW.venue AND at=NEW.at"
         dst.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_duplicate BEFORE INSERT ON {table}
@@ -101,19 +113,19 @@ def tick(research,source,dst,now,limit=1000):
                 issued_at=p["issued"],entry_at=p["entry"],due_at=p["due"],scope=p["scope"])
             dst.execute("INSERT INTO execution_registrations VALUES(?,?,?,?,?,?)",
                 (seq,now,p["entry"],p["due"],canonical(payload),digest([seq,now,payload])))
+            for at in (p["entry"],p["due"]):
+                for venue in VENUES:
+                    dst.execute("""INSERT OR IGNORE INTO execution_pending_marks
+                        SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM execution_book_marks
+                        WHERE venue=? AND at=?)""",(at,venue,venue,at))
             counts["registered"]+=1
         # Shared immutable marks, bounded per tick. Missing marks are retried,
         # not converted to no-fill. Existing source marks lack arrival times.
         cursor=dst.execute("SELECT at,venue FROM execution_archive_cursor WHERE id=1").fetchone()
         cursor=cursor or (-1,"")
-        clocks=dst.execute("""WITH times(at) AS (
-            SELECT entry_at FROM execution_registrations WHERE entry_at<=?
-            UNION SELECT due_at FROM execution_registrations WHERE due_at<=?),
-            venues(venue) AS (VALUES ('coinbase'),('kraken'))
-            SELECT times.at,venues.venue FROM times CROSS JOIN venues
-            LEFT JOIN execution_book_marks m ON m.at=times.at AND m.venue=venues.venue
-            WHERE m.at IS NULL AND (times.at>? OR (times.at=? AND venues.venue>?))
-            ORDER BY times.at,venues.venue LIMIT ?""",(now,now,cursor[0],cursor[0],cursor[1],limit)).fetchall()
+        clocks=dst.execute("""SELECT at,venue FROM execution_pending_marks
+            WHERE (at,venue)>(?,?) AND at<=?
+            ORDER BY at,venue LIMIT ?""",(cursor[0],cursor[1],now,limit)).fetchall()
         for at,venue in clocks:
             row=source.execute("SELECT book,volume FROM marks WHERE at=? AND venue=?",(at,venue)).fetchone()
             if row is None:
@@ -126,6 +138,7 @@ def tick(research,source,dst,now,limit=1000):
                 actual_fill=False)
             dst.execute("INSERT INTO execution_book_marks VALUES(?,?,?,?,?)",
                 (venue,at,now,canonical(payload),digest([venue,at,now,payload])))
+            dst.execute("DELETE FROM execution_pending_marks WHERE at=? AND venue=?",(at,venue))
             counts["marks_archived"]+=1
         next_cursor=clocks[-1] if len(clocks)==limit else (-1,"")
         dst.execute("INSERT OR REPLACE INTO execution_archive_cursor VALUES(1,?,?)",tuple(next_cursor))
