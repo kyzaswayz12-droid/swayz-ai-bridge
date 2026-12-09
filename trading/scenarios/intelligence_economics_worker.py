@@ -15,6 +15,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from . import intelligence_execution_archive as archive
+from . import intelligence_economics_release as release_integrity
 
 MAX_DB_BYTES=256*1024*1024
 MIN_FREE_BYTES=1024*1024*1024
@@ -47,6 +48,14 @@ def approved(config,release_dir):
     if not SHA.fullmatch(a) or a!=r:
         raise ValueError("release approval mismatch")
     return r
+
+
+def verify_release(config,release_dir,revision):
+    marker=config/"approved-manifest-sha256"
+    info=marker.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode & 0o022:
+        raise ValueError("untrusted manifest approval")
+    return release_integrity.verify(release_dir,release_dir/"RELEASE_MANIFEST.json",revision,marker.read_text().strip())
 
 
 def latch(state,reason):
@@ -90,6 +99,7 @@ def locked_run(state,config,release_dir,research,source):
     if (config/"STOP").exists():
         return dict(state="stopped",promotion_eligible=False)
     revision=approved(config,release_dir)
+    verify_release(config,release_dir,revision)
     dest=state/"archive.sqlite"
     # A durable in-flight marker survives SIGKILL, OOM or host interruption.
     # An interrupted cycle requires operator review, not automatic retry.
