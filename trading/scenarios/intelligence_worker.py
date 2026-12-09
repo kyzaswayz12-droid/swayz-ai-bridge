@@ -21,11 +21,18 @@ from . import intelligence_evidence as evidence
 DAY=86400
 
 
+def setup(dst):
+    capture.setup(dst)
+    cycle.setup(dst)
+    receipts.setup(dst)
+    dst.execute('CREATE TABLE IF NOT EXISTS intelligence_publications(model_id TEXT PRIMARY KEY,published_at INTEGER NOT NULL)')
+    dst.commit()
+
+
 def capture_tick(source,dst,clock=time.time,limit=1000,choices=False):
-    if choices:
-        receipts.setup(dst)
+    setup(dst)
     return capture.tick(source,dst,clock,limit,
-                        on_capture=receipts.record if choices else None)
+                        on_capture=(lambda db,seq,clock: receipts.record(db,seq,clock,require_publication=True)) if choices else None)
 
 
 def settlement_tick(source,observer,dst,clock=time.time,limit=1000):
@@ -36,8 +43,7 @@ def train_tick(dst,clock=time.time):
     """Snapshot outside write transaction; use real publication time for eligibility."""
     if dst.in_transaction:
         raise ValueError("training requires a connection without an open transaction")
-    cycle.setup(dst)
-    dst.commit()
+    setup(dst)
     started=int(clock())
     day=started//DAY
     previous=dst.execute("SELECT max(day) FROM intelligence_cycle").fetchone()[0]
@@ -60,6 +66,9 @@ def train_tick(dst,clock=time.time):
         last=dst.execute("SELECT max(day) FROM intelligence_cycle").fetchone()[0]
         if last is not None and day<=last:
             return dict(state="already_attempted",created=0)
+        published=int(clock())
+        if published<started or published//DAY!=day:
+            return dict(state="publication_clock_changed",created=0)
         for model in artifacts:
             dst.execute("INSERT INTO intelligence_models VALUES(?,?,?,?)",
                 (model["model_id"],model["scope"],model["cutoff"],evidence.canonical(model)))
