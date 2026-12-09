@@ -93,6 +93,42 @@ def run(state,config,release_dir,research,source):
         return locked_run(state,config,release_dir,research,source)
 
 
+def arm_or_tick(research,source,dst,revision,now):
+    """Arm once from the upstream highwater; never admit pre-arm history."""
+    archive.guard(research,source,dst)
+    tables={r[0] for r in dst.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not tables:
+        with dst:
+            dst.execute("BEGIN IMMEDIATE")
+            archive.setup(dst)
+            row=research.execute("SELECT seq,observed_at,payload,digest FROM intelligence_inputs ORDER BY seq DESC LIMIT 1").fetchone()
+            cursor=row[0] if row else 0
+            if row:
+                seq,at,raw,ih=row
+                if at>now or archive.digest([seq,at,json.loads(raw)])!=ih:
+                    raise ValueError("invalid initial research anchor")
+                dst.execute("INSERT INTO execution_registration_anchor VALUES(1,?,?)",(seq,ih))
+            dst.execute("INSERT INTO execution_registration_cursor VALUES(1,?)",(cursor,))
+            dst.execute("""CREATE TABLE execution_trial(id INTEGER PRIMARY KEY CHECK(id=1),
+                revision TEXT NOT NULL, started INTEGER NOT NULL, initial_cursor INTEGER NOT NULL)""")
+            dst.execute("INSERT INTO execution_trial VALUES(1,?,?,?)",(revision,now,cursor))
+            for op in ("UPDATE","DELETE"):
+                dst.execute(f"""CREATE TRIGGER execution_trial_{op.lower()} BEFORE {op} ON execution_trial
+                    BEGIN SELECT RAISE(ABORT,'immutable trial boundary'); END""")
+            dst.execute("""CREATE TRIGGER execution_trial_duplicate BEFORE INSERT ON execution_trial
+                WHEN EXISTS(SELECT 1 FROM execution_trial) BEGIN SELECT RAISE(ABORT,'immutable trial boundary'); END""")
+        return dict(state="armed",registered=0,started=now,initial_cursor=cursor)
+    if "execution_trial" not in tables:
+        raise ValueError("unarmed existing archive; preserve and review")
+    trial=dst.execute("SELECT revision,started,initial_cursor FROM execution_trial WHERE id=1").fetchone()
+    if trial is None or trial[0]!=revision or now<trial[1]:
+        raise ValueError("archive trial identity or clock mismatch")
+    cursor=dst.execute("SELECT seq FROM execution_registration_cursor WHERE id=1").fetchone()
+    if cursor is None or cursor[0]<trial[2]:
+        raise ValueError("archive trial cursor regressed")
+    return dict(archive.tick(research,source,dst,now,limit=BATCH),state="completed")
+
+
 def locked_run(state,config,release_dir,research,source):
     if (state/"FAULT").exists():
         return dict(state="fault_latched",promotion_eligible=False)
@@ -131,10 +167,10 @@ def locked_run(state,config,release_dir,research,source):
                 # Recheck release approval at the write boundary.
                 if approved(config,release_dir)!=revision:
                     raise ValueError("approval changed")
-                result=archive.tick(r,s,d,int(time.time()),limit=BATCH)
+                result=arm_or_tick(r,s,d,revision,int(time.time()))
         inflight.unlink()
         sync_directory(state)
-        return dict(result,state="completed",revision=revision,
+        return dict(result,revision=revision,
             state_bytes=sizes(state),promotion_eligible=False)
     except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,ArithmeticError) as exc:
         latch(state,exc)
