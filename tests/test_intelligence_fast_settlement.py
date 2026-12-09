@@ -66,3 +66,15 @@ def test_identity_mismatch_and_future_result():
     src.execute("PRAGMA query_only=OFF")
     with pytest.raises(ValueError,match="query-only"):
         settle.tick(src,obs,dst)
+
+
+def test_latched_fault_blocks_settlement_without_deleting_inputs():
+    src,obs,dst=fixture()
+    dst.execute("INSERT INTO fast_capture_fault VALUES(1,'source_anchor_changed')")
+    dst.commit()
+    before=list(dst.iterdump())
+    result=settle.tick(src,obs,dst,clock=lambda:740)
+    assert result["state"]=="source_fault"
+    assert result["fault"]=="source_anchor_changed"
+    assert result["settled"]==0 and result["scanned"]==0
+    assert list(dst.iterdump())==before
