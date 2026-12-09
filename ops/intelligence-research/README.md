@@ -20,3 +20,13 @@ Do not install or enable these units until PR #118 and its dependency chain have
 - If training exceeds limits, preserve the last published model and review the failure. A forced termination may leave an orphan snapshot directory; inspect and clean only after confirming no research trainer is running. Do not delete the research database.
 - Disk-backed snapshot limit is 256 MiB; reaching it requires a reviewed storage/retention design. Overall ledger growth, WAL size, host load and capture lateness need monitoring. This document does not supply a production readiness guarantee.
 - Account fee tiers remain unverified; all economics are simulated. None of these units authorises trading or changes to the frozen experiments.
+
+
+## Read-only health report
+After approved capture initialization, run the independent diagnostic from the pinned research checkout using the approved interpreter:
+
+```sh
+/opt/swayz/continuous-learning/.venv/bin/python -B -m trading.scenarios.intelligence_health /var/lib/swayz-intelligence/research.sqlite
+```
+
+This prints JSON only; it does not start workers, change evidence or send Slack messages. Include the snapshot timestamp, supported admission counts, capture fraction, minimum lead time, pending and overdue outcomes, published model count and allocated database bytes in a separate research section of daily reports. A null fraction means no supported admissions observed; it is not a zero capture rate. A stale observation is not proof of a dead process. Check service liveness and host resources independently. The capture log count reconciliation is not a full integrity audit. Allocated bytes exclude sidecar files; measure those separately. Missing or incompatible research databases must be reported as unavailable, not as zero activity. No report grants authority to promote or trade.
