@@ -1,0 +1,84 @@
+import json
+import sqlite3
+import pytest
+from trading.scenarios import intelligence_evidence as evidence
+from trading.scenarios import intelligence_execution_archive as archive
+
+
+def fixture():
+    r,s,d=[sqlite3.connect(":memory:") for _ in range(3)]
+    evidence.setup(r)
+    evidence.append(r,"intelligence_inputs",1,101,
+        dict(sid=0,scope="fixture",issued=100,entry=110,due=200,
+             plan=dict(source="capture",quantity="0.01",fees={"coinbase":50,"kraken":80})))
+    r.commit()
+    r.execute("PRAGMA query_only=ON")
+    s.execute("CREATE TABLE marks(at INTEGER,venue TEXT,book TEXT,volume REAL,PRIMARY KEY(at,venue))")
+    for at in (110,200):
+        for v in archive.VENUES:
+            s.execute("INSERT INTO marks VALUES(?,?,?,?)",(at,v,
+                json.dumps(dict(bids=[["99","1"]],asks=[["101","1"]])),2))
+    s.commit()
+    s.execute("PRAGMA query_only=ON")
+    return r,s,d
+
+
+def snapshot(d,at):
+    d.execute("PRAGMA query_only=ON")
+    d.execute("BEGIN")
+    try:
+        return list(archive.snapshot(d,at))
+    finally:
+        d.rollback()
+        d.execute("PRAGMA query_only=OFF")
+
+
+def test_prospective_registration_and_observation_clock():
+    r,s,d=fixture()
+    assert archive.tick(r,s,d,105)["registered"]==1
+    assert archive.tick(r,s,d,120)["marks_archived"]==2
+    assert archive.tick(r,s,d,210)["marks_archived"]==2
+    assert archive.tick(r,s,d,220)["marks_archived"]==0
+    a=snapshot(d,205)[0]
+    assert not a["complete"] and len(a["marks"])==2
+    b=snapshot(d,220)[0]
+    assert b["complete"]
+    assert b["marks"]["coinbase",200]["observed_at"]==210
+    assert b["marks"]["coinbase",200]["original_arrival_at"] is None
+    assert not b["actual_fills_verified"]
+    assert b["registration"]["configured_fee_bps"]["kraken"]=="80"
+
+
+def test_no_late_registration_or_source_write():
+    r,s,d=fixture()
+    assert archive.tick(r,s,d,110)["registered"]==0
+    assert snapshot(d,300)==[]
+    assert r.execute("SELECT count(*) FROM intelligence_inputs").fetchone()[0]==1
+    assert s.execute("SELECT count(*) FROM marks").fetchone()[0]==4
+
+
+def test_missing_mark_rotation_and_immutability():
+    r,s,d=fixture()
+    s.execute("PRAGMA query_only=OFF")
+    s.execute("DELETE FROM marks WHERE venue='coinbase' AND at=110")
+    s.commit()
+    s.execute("PRAGMA query_only=ON")
+    archive.tick(r,s,d,105)
+    assert archive.tick(r,s,d,210,limit=1)["missing_marks"]==1
+    assert archive.tick(r,s,d,211,limit=1)["marks_archived"]==1
+    assert archive.tick(r,s,d,212,limit=1)["marks_archived"]==1
+    assert archive.tick(r,s,d,213,limit=1)["marks_archived"]==1
+    assert len(snapshot(d,220)[0]["marks"])==3
+    with pytest.raises(sqlite3.IntegrityError,match="append-only"):
+        d.execute("DELETE FROM execution_book_marks")
+
+
+def test_destination_and_query_only_guards():
+    r,s,d=fixture()
+    d.execute("CREATE TABLE unrelated(id INTEGER)")
+    with pytest.raises(ValueError,match="dedicated"):
+        archive.tick(r,s,d,105)
+    r,s,d=fixture()
+    s.execute("PRAGMA query_only=OFF")
+    with pytest.raises(ValueError,match="query-only"):
+        archive.tick(r,s,d,105)
