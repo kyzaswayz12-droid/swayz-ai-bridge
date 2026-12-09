@@ -45,5 +45,5 @@ def test_late_or_slow_receipt():
 
 
 def test_activation_guard():
-    with pytest.raises(ValueError,match="requires research refitting"):
+    with pytest.raises(ValueError,match="research choices require research refitting"):
         paper_audit.run(100,intelligence_choices=True)
