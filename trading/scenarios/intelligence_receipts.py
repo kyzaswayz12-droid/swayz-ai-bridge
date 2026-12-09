@@ -22,7 +22,7 @@ def setup(db):
         BEGIN SELECT RAISE(ABORT,'duplicate receipt'); END""")
 
 
-def record(db, seq, clock=time.time):
+def record(db, seq, clock=time.time, require_publication=False):
     """No backfill: called during capture, with a second clock check after inference."""
     row=db.execute("SELECT observed_at,payload,digest FROM intelligence_inputs WHERE seq=?",(seq,)).fetchone()
     if row is None or db.execute("SELECT 1 FROM intelligence_receipts WHERE seq=?",(seq,)).fetchone():
@@ -34,9 +34,16 @@ def record(db, seq, clock=time.time):
     now=int(clock())
     if not inputs["issued"]<=captured<=now<inputs["entry"]<inputs["due"]:
         return False
-    found=db.execute("""SELECT model_id,cutoff,artifact FROM intelligence_models
-        WHERE scope=? AND cutoff<? ORDER BY cutoff DESC LIMIT 1""",
-        (inputs["scope"],inputs["issued"])).fetchone()
+    if require_publication:
+        found=db.execute("""SELECT m.model_id,m.cutoff,m.artifact FROM intelligence_models m
+            JOIN intelligence_publications p USING(model_id)
+            WHERE m.scope=? AND m.cutoff<? AND p.published_at<?
+            ORDER BY m.cutoff DESC LIMIT 1""",
+            (inputs["scope"],inputs["issued"],inputs["issued"])).fetchone()
+    else:
+        found=db.execute("""SELECT model_id,cutoff,artifact FROM intelligence_models
+            WHERE scope=? AND cutoff<? ORDER BY cutoff DESC LIMIT 1""",
+            (inputs["scope"],inputs["issued"])).fetchone()
     identity=None
     if found:
         identity,cutoff,raw_model=found
