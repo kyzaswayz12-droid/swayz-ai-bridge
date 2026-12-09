@@ -5,6 +5,7 @@ prospective registration and retention of source marks available at evaluation.
 """
 import argparse
 import json
+import time
 from contextlib import closing
 from pathlib import Path
 from . import intelligence_execution_archive as archive
@@ -22,13 +23,16 @@ def assess(research,source,dst,started,ended,initial_cursor):
     if any(db.execute("PRAGMA query_only").fetchone()[0]!=1 or not db.in_transaction for db in (research,source,dst)):
         raise ValueError("requires read-only snapshot transactions")
     eligible={}
+    registered_population={}
     for seq,at,raw,ih in research.execute("SELECT seq,observed_at,payload,digest FROM intelligence_inputs WHERE seq>? AND observed_at>=? AND observed_at<=? ORDER BY seq",(initial_cursor,started,ended)):
         p=json.loads(raw)
         if archive.digest([seq,at,p])!=ih or not p["issued"]<=at<p["entry"]<p["due"]:
             raise ValueError("source evidence integrity failure")
         plan=p["plan"]
-        if p["entry"]<=ended and p["sid"]==0 and plan.get("source")=="capture" and plan.get("position_at_decision")!="long":
-            eligible[seq]=(at,p,ih)
+        if p["sid"]==0 and plan.get("source")=="capture" and plan.get("position_at_decision")!="long":
+            registered_population[seq]=(at,p,ih)
+            if p["entry"]<=ended:
+                eligible[seq]=(at,p,ih)
     verified=mismatches=orphan=0
     required=set()
     stored={}
@@ -38,11 +42,10 @@ def assess(research,source,dst,started,ended,initial_cursor):
         if row["registered_at"]<started:
             orphan+=1
             continue
-        if seq not in eligible:
-            if p["entry_at"]<=ended:
-                orphan+=1
+        if seq not in registered_population:
+            orphan+=1
             continue
-        at,original,ih=eligible[seq]
+        at,original,ih=registered_population[seq]
         if (p["source_digest"]!=ih or p["source_captured_at"]!=at or p["source_seq"]!=seq
             or p["scope"]!=original["scope"] or p["issued_at"]!=original["issued"]
             or p["entry_at"]!=original["entry"] or p["due_at"]!=original["due"]
@@ -50,6 +53,8 @@ def assess(research,source,dst,started,ended,initial_cursor):
             or p["configured_fee_bps"]!={v:str(archive.number(original["plan"]["fees"][v])) for v in archive.VENUES}
             or p["pair"]!="BTC-USD" or p["population"]!="paper" or p["fee_provenance"]!="configured_paper_not_account"):
             mismatches+=1
+            continue
+        if seq not in eligible:
             continue
         verified+=1
         for t in (p["entry_at"],p["due_at"]):
@@ -90,6 +95,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--ended",type=int,required=True)
     a=p.parse_args()
+    if a.ended>int(time.time()):
+        p.error("assessment boundary cannot be in the future")
     with closing(worker.readonly(worker.RESEARCH)) as r, closing(worker.readonly(worker.SOURCE)) as s, closing(worker.readonly(worker.STATE/"archive.sqlite")) as d:
         trial=d.execute("SELECT revision,started,initial_cursor FROM execution_trial WHERE id=1").fetchone()
         if trial is None:
