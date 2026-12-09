@@ -5,6 +5,7 @@ directory and independently authorised release. Faults latch on disk.
 """
 import argparse
 import json
+import fcntl
 import os
 import re
 import shutil
@@ -65,6 +66,16 @@ def sizes(state):
 
 
 def run(state,config,release_dir,research,source):
+    # Serialize manual and scheduled invocations as well as systemd starts.
+    with (state/"worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return dict(state="busy",promotion_eligible=False)
+        return locked_run(state,config,release_dir,research,source)
+
+
+def locked_run(state,config,release_dir,research,source):
     if (state/"FAULT").exists():
         return dict(state="fault_latched",promotion_eligible=False)
     if (config/"STOP").exists():
@@ -85,6 +96,9 @@ def run(state,config,release_dir,research,source):
             with closing(sqlite3.connect(dest,timeout=2)) as d:
                 page=d.execute("PRAGMA page_size").fetchone()[0]
                 d.execute("PRAGMA max_page_count="+str(MAX_DB_BYTES//page))
+                # Recheck release approval at the write boundary.
+                if approved(config,release_dir)!=revision:
+                    raise ValueError("approval changed")
                 result=archive.tick(r,s,d,int(time.time()),limit=BATCH)
         return dict(result,state="completed",revision=revision,
             state_bytes=sizes(state),promotion_eligible=False)
