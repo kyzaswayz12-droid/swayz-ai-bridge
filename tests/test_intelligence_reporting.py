@@ -49,3 +49,12 @@ def test_timeout_is_contained(tmp_path,monkeypatch):
         raise subprocess.TimeoutExpired("diagnostic",5)
     monkeypatch.setattr(reporter.subprocess,"run",fail)
     assert "diagnostic unavailable" in reporter.intelligence_lines(tmp_path)[0]
+
+
+def test_fault_visible_in_report(tmp_path,monkeypatch):
+    path=tmp_path/"swayz-intelligence"
+    path.mkdir()
+    (path/"research.sqlite").touch()
+    data=dict(state="research_ledger_snapshot",as_of=100,captured=2,attempted_supported=2,capture_fraction=1,settled=1,pending=1,published_models=0,prospective_receipts=0,database_allocated_bytes=4096,capture_settlement_training_blocked=True,current_source_fault="source_anchor_changed")
+    monkeypatch.setattr(reporter.subprocess,"run",lambda *a,**k: SimpleNamespace(stdout=json.dumps(data)))
+    assert "SUSPENDED" in reporter.intelligence_lines(tmp_path,now=100)[0]
