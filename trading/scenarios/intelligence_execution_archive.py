@@ -37,7 +37,7 @@ def guard(research,source,dst):
     if dst.execute("PRAGMA query_only").fetchone()[0]:
         raise ValueError("destination must be writable")
     existing={r[0] for r in dst.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if existing-set(TABLES):
+    if existing-set((*TABLES,"execution_archive_cursor")):
         raise ValueError("destination must be a dedicated execution archive")
 
 
@@ -48,6 +48,8 @@ def setup(dst):
     dst.execute("""CREATE TABLE IF NOT EXISTS execution_book_marks(
         venue TEXT NOT NULL, at INTEGER NOT NULL, observed_at INTEGER NOT NULL,
         payload TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(venue,at))""")
+    dst.execute("""CREATE TABLE IF NOT EXISTS execution_archive_cursor(
+        id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL, venue TEXT NOT NULL)""")
     for table in TABLES:
         key="seq=NEW.seq" if table==TABLES[0] else "venue=NEW.venue AND at=NEW.at"
         dst.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_duplicate BEFORE INSERT ON {table}
@@ -70,6 +72,8 @@ def tick(research,source,dst,now,limit=1000):
         # retroactively admitted into this independent experiment.
         rows=research.execute("""SELECT seq,observed_at,payload,digest FROM intelligence_inputs
             WHERE observed_at<=? AND json_extract(payload,'$.entry')>?
+            AND json_extract(payload,'$.sid')=0
+            AND json_extract(payload,'$.plan.source')='capture'
             ORDER BY seq""",(now,now))
         for seq,captured,raw,ih in rows:
             if counts["registered"]+counts["unsupported"]>=limit:
@@ -100,33 +104,31 @@ def tick(research,source,dst,now,limit=1000):
             counts["registered"]+=1
         # Shared immutable marks, bounded per tick. Missing marks are retried,
         # not converted to no-fill. Existing source marks lack arrival times.
-        clocks=dst.execute("""SELECT entry_at FROM execution_registrations WHERE entry_at<=?
-            UNION SELECT due_at FROM execution_registrations WHERE due_at<=?
-            ORDER BY 1""",(now,now))
-        checked=0
-        for (at,) in clocks:
-            for venue in VENUES:
-                if dst.execute("SELECT 1 FROM execution_book_marks WHERE venue=? AND at=?",(venue,at)).fetchone():
-                    continue
-                if checked>=limit:
-                    break
-                checked+=1
-                row=source.execute("SELECT book,volume FROM marks WHERE at=? AND venue=?",(at,venue)).fetchone()
-                if row is None:
-                    counts["missing_marks"]+=1
-                    continue
-                book=json.loads(row[0])
-                payload=dict(venue=venue,at=at,observed_at=now,pair="BTC-USD",
-                    bids=book["bids"],asks=book["asks"],volume=row[1],
-                    provenance="retained_source_minute_mark",original_arrival_at=None,
-                    actual_fill=False)
-                # Preserve source evidence as-is; book validity is checked by
-                # downstream evaluation, never repair or fabricate levels here.
-                dst.execute("INSERT INTO execution_book_marks VALUES(?,?,?,?,?)",
-                    (venue,at,now,canonical(payload),digest([venue,at,now,payload])))
-                counts["marks_archived"]+=1
-            if checked>=limit:
-                break
+        cursor=dst.execute("SELECT at,venue FROM execution_archive_cursor WHERE id=1").fetchone()
+        cursor=cursor or (-1,"")
+        clocks=dst.execute("""WITH times(at) AS (
+            SELECT entry_at FROM execution_registrations WHERE entry_at<=?
+            UNION SELECT due_at FROM execution_registrations WHERE due_at<=?),
+            venues(venue) AS (VALUES ('coinbase'),('kraken'))
+            SELECT times.at,venues.venue FROM times CROSS JOIN venues
+            LEFT JOIN execution_book_marks m ON m.at=times.at AND m.venue=venues.venue
+            WHERE m.at IS NULL AND (times.at>? OR (times.at=? AND venues.venue>?))
+            ORDER BY times.at,venues.venue LIMIT ?""",(now,now,cursor[0],cursor[0],cursor[1],limit)).fetchall()
+        for at,venue in clocks:
+            row=source.execute("SELECT book,volume FROM marks WHERE at=? AND venue=?",(at,venue)).fetchone()
+            if row is None:
+                counts["missing_marks"]+=1
+                continue
+            book=json.loads(row[0])
+            payload=dict(venue=venue,at=at,observed_at=now,pair="BTC-USD",
+                bids=book["bids"],asks=book["asks"],volume=row[1],
+                provenance="retained_source_minute_mark",original_arrival_at=None,
+                actual_fill=False)
+            dst.execute("INSERT INTO execution_book_marks VALUES(?,?,?,?,?)",
+                (venue,at,now,canonical(payload),digest([venue,at,now,payload])))
+            counts["marks_archived"]+=1
+        next_cursor=clocks[-1] if len(clocks)==limit else (-1,"")
+        dst.execute("INSERT OR REPLACE INTO execution_archive_cursor VALUES(1,?,?)",tuple(next_cursor))
     return dict(counts,mode="isolated_sampled_book_archive",
         training_eligible=False,promotion_eligible=False,actual_fills_verified=False)
 
