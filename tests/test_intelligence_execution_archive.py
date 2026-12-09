@@ -82,3 +82,17 @@ def test_destination_and_query_only_guards():
     s.execute("PRAGMA query_only=OFF")
     with pytest.raises(ValueError,match="query-only"):
         archive.tick(r,s,d,105)
+
+
+def test_pending_queue_reconstructed_and_drained(tmp_path):
+    r,s,d=fixture()
+    archive.tick(r,s,d,105)
+    assert d.execute("SELECT count(*) FROM execution_pending_marks").fetchone()[0]==4
+    archive.tick(r,s,d,120)
+    assert d.execute("SELECT count(*) FROM execution_pending_marks").fetchone()[0]==2
+    # Exercise one-time migration of an existing archive without the queue.
+    d.execute("DROP TABLE execution_pending_marks")
+    d.commit()
+    assert archive.tick(r,s,d,210)["marks_archived"]==2
+    assert d.execute("SELECT count(*) FROM execution_pending_marks").fetchone()[0]==0
+    assert snapshot(d,220)[0]["complete"]
