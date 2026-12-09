@@ -38,6 +38,7 @@ def tick(src,dst,clock=time.time,limit=MAX_BATCH,on_capture=None):
         raise ValueError("source must be query-only")
     setup(dst)
     with dst:
+        dst.execute("BEGIN IMMEDIATE")
         state=dst.execute("SELECT cursor FROM fast_capture_state WHERE id=1").fetchone()
         if state is None:
             # Explicitly begin prospectively, even if recent old entries remain open.
@@ -45,7 +46,10 @@ def tick(src,dst,clock=time.time,limit=MAX_BATCH,on_capture=None):
             dst.execute("INSERT INTO fast_capture_state VALUES(1,?)",(cursor,))
             return dict(state="armed",cursor=cursor,scanned=0,captured=0,late=0)
         cursor=state[0]
-        records=src.execute("SELECT * FROM decisions WHERE seq>? ORDER BY seq LIMIT ?",(cursor,limit)).fetchall()
+        highwater=src.execute("SELECT coalesce(max(seq),0) FROM decisions").fetchone()[0]
+        if highwater<cursor:
+            return dict(state="source_highwater_regressed",cursor=cursor,scanned=0,captured=0,late=0)
+        records=src.execute("SELECT * FROM decisions WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?",(cursor,highwater,limit)).fetchall()
         counts=dict(state="observed",scanned=0,captured=0,late=0,unsupported=0)
         for row in records:
             now=int(clock())
