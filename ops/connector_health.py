@@ -167,11 +167,14 @@ def intelligence_lines(root=STATE, now=None):
             raise ValueError("stale or future snapshot")
         fraction = data["capture_fraction"]
         rate = "no supported admissions" if fraction is None else f"{fraction:.1%}"
-        return [
+        lines = [
             f"Independent intelligence at {utc(data['as_of'])}: {data['captured']} captured / {data['attempted_supported']} supported admissions ({rate}); {data['settled']} settled, {data['pending']} pending.",
             f"Research models: {data['published_models']} published; {data['prospective_receipts']} prospective receipts. Allocated ledger {data['database_allocated_bytes']/1048576:.2f} MiB.",
             "Research only: service liveness, host resources and promotion eligibility not established by this snapshot."
         ]
+        if data.get("capture_settlement_training_blocked"):
+            lines.insert(0, "Independent intelligence SUSPENDED: source continuity fault; capture, settlement and model publication blocked. Operator investigation required.")
+        return lines
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, OverflowError):
         return ["Independent intelligence: diagnostic unavailable (not evidence of zero activity)."]
 
