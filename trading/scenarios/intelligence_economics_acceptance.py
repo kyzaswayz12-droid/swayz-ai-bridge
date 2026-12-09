@@ -88,12 +88,14 @@ def assess(research,source,dst,started,ended,initial_cursor):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--started",type=int,required=True)
     p.add_argument("--ended",type=int,required=True)
-    p.add_argument("--initial-cursor",type=int,required=True)
     a=p.parse_args()
     with closing(worker.readonly(worker.RESEARCH)) as r, closing(worker.readonly(worker.SOURCE)) as s, closing(worker.readonly(worker.STATE/"archive.sqlite")) as d:
-        result=assess(r,s,d,a.started,a.ended,a.initial_cursor)
+        trial=d.execute("SELECT revision,started,initial_cursor FROM execution_trial WHERE id=1").fetchone()
+        if trial is None:
+            raise ValueError("missing immutable trial boundary")
+        result=assess(r,s,d,trial[1],a.ended,trial[2])
+        result["revision"]=trial[0]
     result["worker_fault_present"]=any((worker.STATE/n).exists() for n in ("FAULT","IN_FLIGHT"))
     if result["worker_fault_present"]:
         result["state"]="blocked"
