@@ -123,3 +123,28 @@ def test_registration_cursor_rejects_highwater_regression():
     d.commit()
     with pytest.raises(ValueError,match="highwater"):
         archive.tick(r,s,d,120)
+
+
+def test_registration_anchor_detects_replaced_record():
+    r,s,d=fixture()
+    archive.tick(r,s,d,105)
+    r.execute("PRAGMA query_only=OFF")
+    r.execute("DROP TRIGGER intelligence_inputs_update_guard")
+    p=json.loads(r.execute("SELECT payload FROM intelligence_inputs WHERE seq=1").fetchone()[0])
+    p["scope"]="replaced"
+    r.execute("UPDATE intelligence_inputs SET payload=?,digest=? WHERE seq=1",
+        (evidence.canonical(p),archive.digest([1,101,p])))
+    r.commit()
+    r.execute("PRAGMA query_only=ON")
+    with pytest.raises(ValueError,match="anchor changed"):
+        archive.tick(r,s,d,120)
+    assert d.execute("SELECT count(*) FROM execution_book_marks").fetchone()[0]==0
+
+
+def test_missing_anchor_fails_closed():
+    r,s,d=fixture()
+    archive.tick(r,s,d,105)
+    d.execute("DELETE FROM execution_registration_anchor")
+    d.commit()
+    with pytest.raises(ValueError,match="anchor unavailable"):
+        archive.tick(r,s,d,120)
