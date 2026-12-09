@@ -1,0 +1,23 @@
+[Unit]
+Description=Swayz isolated research settlement
+ConditionPathExists=/etc/swayz-intelligence/approved-capture
+ConditionPathExists=/etc/swayz-intelligence/approved-settlement
+ConditionPathExists=/var/lib/swayz-intelligence/research.sqlite
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/swayz/intelligence-research
+ExecStart=/opt/swayz/continuous-learning/.venv/bin/python -B -m trading.scenarios.intelligence_worker settle /var/lib/swayz-intelligence/research.sqlite --source /var/lib/swayz-continuous-learning/paper.sqlite3 --observer /var/lib/swayz-paper-evidence/evidence.sqlite
+StateDirectory=swayz-intelligence
+StateDirectoryMode=0700
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+UMask=0077
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+Nice=10
+CPUQuota=50%
+MemoryMax=512M
+TimeoutStartSec=60s
