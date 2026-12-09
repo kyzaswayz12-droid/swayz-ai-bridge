@@ -4,6 +4,8 @@ on:
     paths:
       - 'trading/scenarios/intelligence_*.py'
       - 'ops/intelligence-research/**'
+      - 'ops/economics-research/**'
+      - 'tests/test_intelligence_economics_worker.py'
       - '.github/workflows/intelligence-benchmark.yml'
   workflow_dispatch:
 permissions:
@@ -26,13 +28,59 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - name: Synthetic benchmark only
         run: |
-          set -eu
+          set -euo pipefail
           mkdir -p benchmark-results
           python -m trading.scenarios.intelligence_benchmark --scopes 1 --rows-per-day 10 | tee benchmark-results/small.json
           python -m trading.scenarios.intelligence_benchmark --scopes 5 --rows-per-day 20 | tee benchmark-results/medium.json
+          python -m trading.scenarios.intelligence_economics_benchmark --days 2 --slots 120 --sizes 3 --prints-per-segment 2000 | tee benchmark-results/economics-small.json
+          python -m trading.scenarios.intelligence_economics_benchmark --days 3 --slots 480 --sizes 3 --prints-per-segment 10000 | tee benchmark-results/economics-medium.json
         shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: intelligence-benchmark
           path: benchmark-results/*.json
           retention-days: 14
+  economics-endurance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Thirty simulated days of economic evidence
+        run: |
+          set -euo pipefail
+          mkdir -p endurance-results
+          python -m trading.scenarios.intelligence_economics_benchmark --days 30 --slots 480 --sizes 3 --prints-per-segment 50000 | tee endurance-results/economics-30day.json
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: economics-endurance
+          path: endurance-results/*.json
+          retention-days: 14
+  economics-unit-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate staged units without installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cp ops/economics-research/*.service ops/economics-research/*.timer "$tmp/"
+          # Substitute the runner's Python path only for syntax verification.
+          sed -i "s|/opt/swayz/continuous-learning/.venv/bin/python|$(command -v python3)|" "$tmp/swayz-economics-archive.service"
+          systemd-analyze verify "$tmp/swayz-economics-archive.service" "$tmp/swayz-economics-archive.timer"

@@ -1,0 +1,24 @@
+[Unit]
+Description=Swayz independent economics evidence archive
+ConditionPathExists=/etc/swayz-economics/approved-archive
+ConditionPathExists=!/etc/swayz-economics/STOP
+ConditionPathExists=!/var/lib/swayz-economics/FAULT
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/swayz/economics-research
+ExecStart=/opt/swayz/continuous-learning/.venv/bin/python -B -m trading.scenarios.intelligence_economics_worker
+StateDirectory=swayz-economics
+StateDirectoryMode=0700
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+UMask=0077
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+Nice=10
+CPUQuota=50%
+MemoryMax=512M
+TimeoutStartSec=25s
