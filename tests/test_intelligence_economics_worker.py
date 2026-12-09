@@ -42,10 +42,20 @@ def fixture(tmp,monkeypatch):
 def test_approved_archive_cycle(tmp_path,monkeypatch):
     args=fixture(tmp_path,monkeypatch)
     r=worker.run(*args)
-    assert r["state"]=="completed" and r["registered"]==1
+    assert r["state"]=="armed" and r["initial_cursor"]==1 and r["registered"]==0
     assert not (args[0]/"IN_FLIGHT").exists()
     assert not (args[0]/"FAULT").exists()
+    with sqlite3.connect(args[3]) as db:
+        evidence.append(db,"intelligence_inputs",2,106,dict(sid=0,scope="fixture",
+            issued=105,entry=115,due=205,plan=dict(source="capture",quantity="0.01",
+                fees={"coinbase":50,"kraken":80})))
+    monkeypatch.setattr(worker.time,"time",lambda:107)
+    assert worker.run(*args)["registered"]==1
     assert worker.run(*args)["registered"]==0
+    with sqlite3.connect(args[0]/"archive.sqlite") as db:
+        assert db.execute("SELECT seq FROM execution_registrations").fetchall()==[(2,)]
+        with pytest.raises(sqlite3.IntegrityError,match="immutable"):
+            db.execute("UPDATE execution_trial SET started=1")
 
 
 def test_stop_and_bad_approval(tmp_path,monkeypatch):
