@@ -31,7 +31,7 @@ def supported(row):
             and venue in ("coinbase","kraken") and plan.get("position_at_decision")!="long")
 
 
-def tick(src,dst,clock=time.time,limit=MAX_BATCH):
+def tick(src,dst,clock=time.time,limit=MAX_BATCH,on_capture=None):
     if src is dst or type(limit) is not int or not 1<=limit<=MAX_BATCH:
         raise ValueError("invalid capture configuration")
     if src.execute("PRAGMA query_only").fetchone()[0]!=1:
@@ -55,6 +55,8 @@ def tick(src,dst,clock=time.time,limit=MAX_BATCH):
                 break
             if supported(row):
                 accepted=evidence.capture(dst,row,now)
+                if accepted and on_capture is not None:
+                    on_capture(dst,row["seq"],clock)
                 reason="captured" if accepted else "late_or_invalid"
                 counts["captured" if accepted else "late"]+=1
                 dst.execute("INSERT INTO fast_capture_log VALUES(?,?,?,?)",
