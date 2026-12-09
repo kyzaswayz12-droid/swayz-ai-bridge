@@ -7,7 +7,7 @@ from collections import defaultdict, deque
 from contextlib import closing
 from pathlib import Path
 
-from . import continuous, input_audit, rotation_duel, trade_lessons, economic_shadow
+from . import continuous, input_audit, rotation_duel, trade_lessons, economic_shadow, intelligence_adapter
 from .common import catalog
 from .forward_btc import GRACE, walk
 from .forward_ledger import encode, distinct_windows
@@ -53,7 +53,7 @@ def arm(db, now):
     return db.execute("SELECT value FROM settings WHERE key='armed'").fetchone()[0]
 
 
-def enroll(src, db, now, armed):
+def enroll(src, db, now, armed, intelligence=False):
     last = db.execute("SELECT value FROM settings WHERE key='cursor'").fetchone()
     cursor = last[0] if last else 0
     for r in src.execute("SELECT * FROM decisions WHERE seq>? AND issued>=? AND issued<=? ORDER BY seq", (cursor, armed, now)):
@@ -99,6 +99,8 @@ def enroll(src, db, now, armed):
         db.execute("INSERT INTO trials VALUES(?,?,?,?,?,?,?,?,?,?,NULL)",
                    (cursor,r["sid"],r["scope"],r["issued"],r["entry"],r["due"],venue,q,fee,encode(ctx)))
         db.execute("INSERT INTO trade_lessons(seq) VALUES(?)", (cursor,))
+        if intelligence:
+            intelligence_adapter.observe_decision(db, r, int(time.time()))
         for action, at, side in (("enter",r["entry"],"asks"),("delay",r["entry"]+300,"asks"),("exit",r["due"],"bids")):
             state = "delay_after_exit" if action == "delay" and at >= r["due"] else None
             db.execute("INSERT INTO legs VALUES(?,?,?,?,?,NULL)", (cursor,action,at,side,state))
@@ -187,19 +189,23 @@ def rank(scope):
     return min(1,scope["windows"]/POLICY["training"]["min_nonoverlap"]) + min(1,scope["dates"]/POLICY["training"]["min_utc_dates"])
 
 
-def run(now):
+def run(now, intelligence=False):
     with closing(sqlite3.connect(STATE/"evidence.sqlite")) as db, closing(readonly(PAPER)) as src:
         db.row_factory = sqlite3.Row
         setup(db)
+        if intelligence:
+            intelligence_adapter.setup(db)
         with db:
             armed = arm(db,now)
             rotation_duel.register(db,now)
             input_audit.inspect_failures(src,db,now)
             stage_inputs = input_audit.summary(db)
             block_preview = input_audit.preview(src,db,now)
-            enroll(src,db,now,armed)
+            enroll(src,db,now,armed,intelligence=intelligence)
             score(src,db,now)
             trade_lessons.settle(src,db,now)
+            if intelligence:
+                intelligence_adapter.observe_settlements(db, int(time.time()))
             previous = db.execute("SELECT value FROM settings WHERE key='fit_day'").fetchone()
             if previous is None or previous[0] < now//86400:
                 train_shadows(db,now)
@@ -238,6 +244,8 @@ def run(now):
         except (OSError, ValueError, AttributeError):
             previous_economics = None
         report["economics"] = economic_shadow.refresh_reporting(db, previous_economics, now)
+        if intelligence:
+            report["training_intelligence"] = intelligence_adapter.report(db, int(time.time()))
         tmp = STATE/"coverage.tmp"
         tmp.write_text(encode(report))
         os.replace(tmp,STATE/"coverage.json")
