@@ -36,6 +36,7 @@ def run(days=2,slots=120,sizes=3,prints_per_segment=2000):
     ticks=[]
     counts=dict(registered=0,marks_archived=0)
     storage=[]
+    daily=[]
     with tempfile.TemporaryDirectory(prefix="swayz-economics-benchmark-") as tmp:
         root=Path(tmp)
         with closing(sqlite3.connect(root/"research.sqlite")) as r, closing(sqlite3.connect(root/"market.sqlite")) as s, closing(sqlite3.connect(root/"archive.sqlite")) as d:
@@ -52,6 +53,9 @@ def run(days=2,slots=120,sizes=3,prints_per_segment=2000):
                     counts[k]+=result[k]
             start=time.perf_counter()
             for day in range(days):
+                day_start=time.perf_counter()
+                day_cpu=time.process_time()
+                tick_start=len(ticks)
                 for slot in range(slots):
                     issued=(day+1)*DAY+slot*60
                     entry,due=issued+10,issued+50
@@ -73,6 +77,12 @@ def run(days=2,slots=120,sizes=3,prints_per_segment=2000):
                     tick(issued+2)
                     tick(due+1)
                 storage.append(d.execute("PRAGMA page_size").fetchone()[0]*d.execute("PRAGMA page_count").fetchone()[0])
+                day_ticks=sorted(ticks[tick_start:])
+                daily.append(dict(day=day+1,registrations_total=seq,allocated_bytes=storage[-1],
+                    archive_tick_count=len(day_ticks),archive_tick_total_seconds=sum(day_ticks),
+                    archive_tick_p95_seconds=day_ticks[(95*len(day_ticks)+99)//100-1],
+                    archive_tick_max_seconds=max(day_ticks),
+                    wall_seconds=time.perf_counter()-day_start,cpu_seconds=time.process_time()-day_cpu))
             timing["archive_with_fixture_ingestion"]=time.perf_counter()-start
             timing["archive_ticks"]=sum(ticks)
             if counts!={"registered":seq,"marks_archived":days*slots*4}:
@@ -136,6 +146,8 @@ def run(days=2,slots=120,sizes=3,prints_per_segment=2000):
         timings_seconds=timing,wall_seconds=time.perf_counter()-wall,cpu_seconds=time.process_time()-cpu,
         peak_process_rss_bytes=rss*(1 if sys.platform=="darwin" else 1024),
         archive_allocated_bytes=storage[-1],archive_daily_allocated_bytes=storage,
+        daily_performance=daily,
+        last_day_to_first_day_p95_ratio=daily[-1]["archive_tick_p95_seconds"]/max(daily[0]["archive_tick_p95_seconds"],1e-9),
         estimated_fixture_daily_growth_bytes=growth,
         estimated_fixture_30day_bytes=storage[0]+29*growth,
         estimated_fixture_90day_bytes=storage[0]+89*growth,
