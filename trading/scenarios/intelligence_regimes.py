@@ -5,6 +5,7 @@ from .intelligence_evidence import canonical
 from . import intelligence_models as baseline
 from . import intelligence_cross_market as cross_market
 from . import intelligence_ml as ml
+from . import intelligence_forest as forest
 
 
 def regime(inputs):
@@ -30,10 +31,11 @@ def fit(rows, cutoff):
         model = baseline.fit(group, cutoff)
         if model is not None:
             specialists[key] = model
+    linear = ml.fit(rows, cutoff)
     artifact = dict(version="registered-regime-v1", cutoff=cutoff,
                     scope=base["scope"], baseline=base, specialists=specialists,
                     unknown_regime_n=sum(regime(r["inputs"]) is None for r in rows),
-                    promotion_eligible=False, cross_market=cross_market.fit(rows, cutoff), ml=ml.fit(rows, cutoff))
+                    promotion_eligible=False, cross_market=cross_market.fit(rows, cutoff), ml=linear, forest=forest.fit(rows, cutoff, linear))
     artifact["model_id"] = sha256(canonical(artifact).encode()).hexdigest()
     return artifact
 
@@ -58,4 +60,6 @@ def evaluate(model, rows):
         result["cross_market"] = cross_market.evaluate(model["cross_market"], rows)
     if model.get("ml") is not None:
         result["ml"] = ml.evaluate(model["ml"], rows)
+    if model.get("forest") is not None:
+        result["forest"] = forest.evaluate(model["forest"], rows)
     return result
