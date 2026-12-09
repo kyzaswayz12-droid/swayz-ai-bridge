@@ -7,6 +7,7 @@ from . import intelligence_cross_market as cross_market
 from . import intelligence_ml as ml
 from . import intelligence_forest as forest
 from . import intelligence_boosting as boosting
+from . import intelligence_reliability as reliability
 
 
 def regime(inputs):
@@ -66,4 +67,5 @@ def evaluate(model, rows):
         result["forest"] = forest.evaluate(model["forest"], rows)
     if model.get("boosting") is not None:
         result["boosting"] = boosting.evaluate(model["boosting"], rows)
+    result["reliability"] = reliability.review(model, rows)
     return result
