@@ -1,0 +1,21 @@
+[Unit]
+Description=Swayz isolated prospective research capture
+ConditionPathExists=/etc/swayz-intelligence/approved-capture
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/swayz/intelligence-research
+ExecStart=/opt/swayz/continuous-learning/.venv/bin/python -B -m trading.scenarios.intelligence_worker capture /var/lib/swayz-intelligence/research.sqlite --source /var/lib/swayz-continuous-learning/paper.sqlite3
+StateDirectory=swayz-intelligence
+StateDirectoryMode=0700
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+UMask=0077
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+Nice=5
+CPUQuota=50%
+MemoryMax=512M
+TimeoutStartSec=25s

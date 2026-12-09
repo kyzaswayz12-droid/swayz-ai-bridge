@@ -140,6 +140,45 @@ def economic_lines(data):
     return lines
 
 
+def intelligence_lines(root=STATE, now=None):
+    """Optional independent report; never start workers or write evidence.
+
+    The installed reporter runs standalone under system Python. Invoke the
+    pinned research checkout using its approved interpreter rather than
+    importing trading modules into that reporter.
+    """
+    import time
+    path = root / "swayz-intelligence/research.sqlite"
+    if not path.is_file():
+        return ["Independent intelligence: research ledger unavailable (not evidence of zero activity)."]
+    checkout = Path("/opt/swayz/intelligence-research")
+    python = Path("/opt/swayz/continuous-learning/.venv/bin/python")
+    try:
+        result = subprocess.run([str(python), "-B", "-m",
+            "trading.scenarios.intelligence_health", str(path)],
+            cwd=checkout, env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(checkout),
+                "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+            capture_output=True, text=True, timeout=5, check=True)
+        data = json.loads(result.stdout)
+        if data["state"] != "research_ledger_snapshot":
+            raise ValueError("incompatible research ledger")
+        current = int(time.time()) if now is None else now
+        if not 0 <= current-data["as_of"] <= 60:
+            raise ValueError("stale or future snapshot")
+        fraction = data["capture_fraction"]
+        rate = "no supported admissions" if fraction is None else f"{fraction:.1%}"
+        lines = [
+            f"Independent intelligence at {utc(data['as_of'])}: {data['captured']} captured / {data['attempted_supported']} supported admissions ({rate}); {data['settled']} settled, {data['pending']} pending.",
+            f"Research models: {data['published_models']} published; {data['prospective_receipts']} prospective receipts. Allocated ledger {data['database_allocated_bytes']/1048576:.2f} MiB.",
+            "Research only: service liveness, host resources and promotion eligibility not established by this snapshot."
+        ]
+        if data.get("capture_settlement_training_blocked"):
+            lines.insert(0, "Independent intelligence SUSPENDED: source continuity fault; capture, settlement and model publication blocked. Operator investigation required.")
+        return lines
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, OverflowError):
+        return ["Independent intelligence: diagnostic unavailable (not evidence of zero activity)."]
+
+
 def evidence_lines(path=STATE / "swayz-paper-evidence/coverage.json"):
     try:
         data = json.loads(path.read_text())
@@ -242,7 +281,7 @@ def main():
         subprocess.run(["systemctl", "start", UNIT], check=True)
         print("Learner report updated. Check #swayz-health.")
     elif sys.argv[1:] == ["publish"]:
-        message = "\n".join([health["report"]("learner"), *connector_lines(), *evidence_lines(), *switch_receipt()])
+        message = "\n".join([health["report"]("learner"), *connector_lines(), *evidence_lines(), *switch_receipt(), *intelligence_lines()])
         health["send"](health["WEBHOOK"].read_text().strip(), message)
     else:
         raise SystemExit("Use install or publish.")

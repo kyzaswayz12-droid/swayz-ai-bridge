@@ -1,0 +1,24 @@
+[Unit]
+Description=Swayz isolated research model training
+ConditionPathExists=/etc/swayz-intelligence/approved-capture
+ConditionPathExists=/etc/swayz-intelligence/approved-settlement
+ConditionPathExists=/etc/swayz-intelligence/approved-training
+ConditionPathExists=/var/lib/swayz-intelligence/research.sqlite
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/swayz/intelligence-research
+ExecStart=/opt/swayz/continuous-learning/.venv/bin/python -B -m trading.scenarios.intelligence_worker train /var/lib/swayz-intelligence/research.sqlite --snapshot-dir /var/lib/swayz-intelligence
+StateDirectory=swayz-intelligence
+StateDirectoryMode=0700
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+UMask=0077
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+Nice=15
+CPUQuota=50%
+MemoryMax=1G
+TimeoutStartSec=15min
