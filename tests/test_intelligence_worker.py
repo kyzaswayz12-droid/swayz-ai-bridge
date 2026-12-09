@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import pytest
 from trading.scenarios import intelligence_worker as worker
 from trading.scenarios import intelligence_evidence as evidence
 
@@ -43,3 +44,36 @@ def test_publication_clock_blocks_unpublished_model():
     assert receipts.record(dst,1,clock=lambda:121,require_publication=True)
     receipt=json.loads(dst.execute("SELECT payload FROM intelligence_receipts").fetchone()[0])
     assert receipt["model_id"] is None
+
+
+def test_snapshot_resource_limit_and_cleanup(tmp_path,monkeypatch):
+    dst=sqlite3.connect(":memory:")
+    worker.setup(dst)
+    monkeypatch.setattr(worker,"MAX_SNAPSHOT_BYTES",1)
+    assert worker.train_tick(dst,clock=lambda:200,snapshot_dir=tmp_path)["state"]=="snapshot_size_limit"
+    assert dst.execute("SELECT count(*) FROM intelligence_cycle").fetchone()[0]==0
+    monkeypatch.setattr(worker,"MAX_SNAPSHOT_BYTES",256*1024*1024)
+    monkeypatch.setattr(worker,"MIN_FREE_BYTES",0)
+    assert worker.train_tick(dst,clock=lambda:200,snapshot_dir=tmp_path)["state"]=="completed"
+    assert list(tmp_path.iterdir())==[]
+
+
+def test_publications_append_only():
+    import hashlib
+    dst=sqlite3.connect(":memory:")
+    worker.setup(dst)
+    model=dict(scope="scope",cutoff=90)
+    model["model_id"]=hashlib.sha256(evidence.canonical(model).encode()).hexdigest()
+    identity=model["model_id"]
+    dst.execute("INSERT INTO intelligence_models VALUES(?,?,?,?)",
+        (identity,"scope",90,evidence.canonical(model)))
+    with pytest.raises(sqlite3.IntegrityError):
+        dst.execute("INSERT INTO intelligence_publications VALUES(?,?)",(identity,89))
+    with pytest.raises(sqlite3.IntegrityError):
+        dst.execute("INSERT INTO intelligence_publications VALUES(?,?)",("missing",100))
+    dst.execute("INSERT INTO intelligence_publications VALUES(?,?)",(identity,100))
+    for sql in ("UPDATE intelligence_publications SET published_at=90",
+                "DELETE FROM intelligence_publications",
+                "INSERT OR REPLACE INTO intelligence_publications SELECT * FROM intelligence_publications"):
+        with pytest.raises(sqlite3.IntegrityError):
+            dst.execute(sql)
