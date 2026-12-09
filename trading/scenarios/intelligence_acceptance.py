@@ -5,6 +5,7 @@ Both databases must be opened read-only. Use the recorded initial source cursor
 from the supervised arm invocation; never infer it from captured rows.
 """
 import argparse
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -37,6 +38,8 @@ def assess(source, research, initial_cursor, started, ended):
         record=research.execute("SELECT * FROM intelligence_inputs WHERE seq=?",(row["seq"],)).fetchone()
         if log is None or log["observed_at"]>ended:
             missing+=1
+            if record is not None and record["observed_at"]<=ended:
+                mismatch+=1
             continue
         if log["reason"]!="captured":
             late+=1
@@ -49,25 +52,27 @@ def assess(source, research, initial_cursor, started, ended):
         payload={k:row[k] for k in ("sid","scope","issued","entry","due","event")}
         payload.update({k:json.loads(row[k]) for k in ("features","plan","prediction")})
         payload.update(candidate=row["candidate"],incumbent=row["incumbent"])
-        import hashlib
         digest=hashlib.sha256(canonical([row["seq"],record["observed_at"],payload]).encode()).hexdigest()
         if canonical(payload)!=record["payload"] or digest!=record["digest"] or record["observed_at"]<row["issued"]:
             mismatch+=1
             continue
         captured+=1
+    orphaned=research.execute("""SELECT count(*) FROM intelligence_inputs i
+        LEFT JOIN fast_capture_log l ON l.seq=i.seq
+        WHERE i.observed_at<=? AND (l.seq IS NULL OR l.reason!='captured' OR l.observed_at!=i.observed_at)""",(ended,)).fetchone()[0]
     fault=research.execute("SELECT reason FROM fast_capture_fault WHERE id=1").fetchone()
     activity={table:research.execute("SELECT count(*) FROM "+table).fetchone()[0]
-              for table in ("intelligence_outcomes","intelligence_models","intelligence_receipts","intelligence_cycle")}
+              for table in ("intelligence_outcomes","intelligence_models","intelligence_receipts","intelligence_cycle","intelligence_publications")}
     fraction=captured/total if total else None
     blockers=[]
     if fault: blockers.append("source_continuity_fault")
-    if mismatch: blockers.append("evidence_mismatch")
+    if mismatch or orphaned: blockers.append("evidence_mismatch")
     if any(activity.values()): blockers.append("non_capture_activity_present")
     enough=ended-started>=MIN_SECONDS and total>=MIN_SUPPORTED
     state="blocked" if blockers else "insufficient_observations" if not enough else "capture_criteria_met" if fraction>=MIN_FRACTION else "capture_criteria_not_met"
     return dict(state=state,started=started,ended=ended,initial_cursor=initial_cursor,
         eligible_source_decisions=total,verified_captures=captured,missing_admissions=missing,
-        late_admissions=late,mismatches=mismatch,capture_fraction=fraction,blockers=blockers,
+        late_admissions=late,mismatches=mismatch,orphaned_or_inconsistent_inputs=orphaned,capture_fraction=fraction,blockers=blockers,
         non_capture_activity=activity,host_capacity_verified=False,service_liveness_verified=False,
         activation_authorized=False,promotion_eligible=False)
 
