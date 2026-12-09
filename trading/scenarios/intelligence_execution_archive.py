@@ -37,7 +37,7 @@ def guard(research,source,dst):
     if dst.execute("PRAGMA query_only").fetchone()[0]:
         raise ValueError("destination must be writable")
     existing={r[0] for r in dst.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if existing-set((*TABLES,"execution_archive_cursor","execution_pending_marks","execution_registration_cursor")):
+    if existing-set((*TABLES,"execution_archive_cursor","execution_pending_marks","execution_registration_cursor","execution_registration_anchor")):
         raise ValueError("destination must be a dedicated execution archive")
 
 
@@ -52,6 +52,8 @@ def setup(dst):
         id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL, venue TEXT NOT NULL)""")
     dst.execute("""CREATE TABLE IF NOT EXISTS execution_registration_cursor(
         id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL)""")
+    dst.execute("""CREATE TABLE IF NOT EXISTS execution_registration_anchor(
+        id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, digest TEXT NOT NULL)""")
     # Maintain a dedicated work queue instead of rebuilding the union of every
     # historical entry and exit on each tick. Reconcile existing archives once.
     if not dst.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_pending_marks'").fetchone():
@@ -90,9 +92,18 @@ def tick(research,source,dst,now,limit=1000):
         highwater=research.execute("SELECT coalesce(max(seq),0) FROM intelligence_inputs").fetchone()[0]
         if highwater<cursor:
             raise ValueError("research input highwater regressed")
+        anchor=dst.execute("SELECT seq,digest FROM execution_registration_anchor WHERE id=1").fetchone()
+        if cursor:
+            prior=research.execute("SELECT observed_at,payload,digest FROM intelligence_inputs WHERE seq=?",(cursor,)).fetchone()
+            if anchor is None or anchor[0]!=cursor or prior is None:
+                raise ValueError("research registration anchor unavailable")
+            if digest([cursor,prior[0],json.loads(prior[1])])!=prior[2] or anchor[1]!=prior[2]:
+                raise ValueError("research registration anchor changed")
+        elif anchor is not None:
+            raise ValueError("unexpected research registration anchor")
         counts.update(registration_scanned=0,registration_late=0)
         rows=research.execute("""SELECT seq,observed_at,payload,digest FROM intelligence_inputs
-            WHERE seq>? ORDER BY seq LIMIT ?""",(cursor,limit)).fetchall()
+            WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?""",(cursor,highwater,limit)).fetchall()
         for seq,captured,raw,ih in rows:
             if captured>now:
                 break
@@ -102,6 +113,7 @@ def tick(research,source,dst,now,limit=1000):
             if not p["issued"]<=captured<p["entry"]<p["due"]:
                 raise ValueError("invalid registration chronology")
             cursor=seq
+            dst.execute("INSERT OR REPLACE INTO execution_registration_anchor VALUES(1,?,?)",(seq,ih))
             counts["registration_scanned"]+=1
             if dst.execute("SELECT 1 FROM execution_registrations WHERE seq=?",(seq,)).fetchone():
                 continue
