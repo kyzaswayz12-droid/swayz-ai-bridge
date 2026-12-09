@@ -64,3 +64,20 @@ def test_path_and_row_bound(tmp_path,monkeypatch):
     monkeypatch.setattr(adapter,"MAX_BYTES",10)
     with pytest.raises(ValueError,match="too large"):
         adapter.load_segment(tmp_path,m,220)
+
+
+def test_actual_collector_normalized_schema(tmp_path):
+    from trading.live_market_capture import TRADE_FIELDS
+    assert "trade_id" in TRADE_FIELDS and "aggressor_side" in TRADE_FIELDS
+    m=segment(tmp_path)
+    raw=",".join(TRADE_FIELDS)+"\ncoinbase,BTC-USD,109,110,123,100,2,sell\n"
+    blob=gzip.compress(raw.encode())
+    (tmp_path/m["filename"]).write_bytes(blob)
+    m["sha256"]=hashlib.sha256(blob).hexdigest()
+    assert adapter.load_segment(tmp_path,m,220)[0]["aggressor_side"]=="sell"
+    with pytest.raises(ValueError,match="normalized collector"):
+        adapter.load_segment(tmp_path,dict(m,side_convention="maker"),220)
+    blob=gzip.compress(raw.replace(",sell\n",",\n").encode())
+    (tmp_path/m["filename"]).write_bytes(blob)
+    m["sha256"]=hashlib.sha256(blob).hexdigest()
+    assert adapter.evaluate(tmp_path,order(),[m],220)["state"]=="coverage_unknown"
