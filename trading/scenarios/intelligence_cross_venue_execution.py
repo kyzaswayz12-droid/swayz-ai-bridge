@@ -102,17 +102,28 @@ def evaluate(o,venue,as_of,max_fee_age):
         return dict(state="missing_or_stale_fee",net_bps=None)
     if bf[1]!=sf[1] or bf[1]!=o["fee_population"]:
         raise ValueError("mixed fee provenance")
-    buy_fee=buy["notional"]*bf[0]/10000
-    sell_fee=sell["notional"]*sf[0]/10000
-    cost=buy["notional"]+buy_fee
-    if cost>budget:
+    priced=price_round_trip(buy,sell,quantity,bf[0],sf[0])
+    if number(priced["cash_cost_usd"])>budget:
         return dict(state="capital_limit",net_bps=None)
+    return dict(priced,net_bps=number(priced["net_usd"])/budget*10000)
+
+
+def price_round_trip(buy,sell,quantity,buy_rate,sell_rate):
+    """Shared price attribution without pretending a cash budget exists."""
+    quantity=number(quantity)
+    _,buy_rate=rates(0,buy_rate)
+    _,sell_rate=rates(0,sell_rate)
+    if quantity<=0:
+        raise ValueError("invalid quantity")
+    buy_fee=buy["notional"]*buy_rate/10000
+    sell_fee=sell["notional"]*sell_rate/10000
+    cost=buy["notional"]+buy_fee
     gross=sell["notional"]-buy["notional"]
     spread=quantity*((buy["touch"]-buy["mid"])+(sell["mid"]-sell["touch"]))
     depth=(buy["notional"]-quantity*buy["touch"])+(quantity*sell["touch"]-sell["notional"])
     midpoint=quantity*(sell["mid"]-buy["mid"])
     net=gross-buy_fee-sell_fee
-    return dict(state="priced",net_bps=net/budget*10000,
+    return dict(state="priced",return_on_entry_cost_bps=str(net/cost*10000),
         net_usd=str(net),midpoint_move_usd=str(midpoint),
         spread_cost_usd=str(spread),depth_cost_usd=str(depth),
         fee_cost_usd=str(buy_fee+sell_fee),cash_cost_usd=str(cost),
