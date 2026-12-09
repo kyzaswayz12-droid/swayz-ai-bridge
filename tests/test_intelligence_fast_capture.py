@@ -60,3 +60,45 @@ def test_readonly_required_and_batch_bound():
     src.execute("PRAGMA query_only=ON")
     with pytest.raises(ValueError):
         fast.tick(src,dst,limit=1001)
+
+
+def test_regressed_source_latches_even_after_sequence_recovers():
+    src=source()
+    dst=sqlite3.connect(":memory:")
+    add(src,1,100,200)
+    fast.tick(src,dst,clock=lambda:110)
+    src.execute("PRAGMA query_only=OFF")
+    src.execute("DELETE FROM decisions")
+    src.commit()
+    src.execute("PRAGMA query_only=ON")
+    assert fast.tick(src,dst,clock=lambda:120)["state"]=="source_highwater_regressed"
+    add(src,1,100,200)
+    add(src,2,130,250)
+    result=fast.tick(src,dst,clock=lambda:140)
+    assert result["state"]=="source_highwater_regressed"
+    assert result["cursor"]==1
+    assert dst.execute("SELECT count(*) FROM intelligence_inputs").fetchone()[0]==0
+
+
+def test_changed_anchor_with_higher_sequence_latches():
+    src=source()
+    dst=sqlite3.connect(":memory:")
+    add(src,1,100,200)
+    fast.tick(src,dst,clock=lambda:110)
+    src.execute("PRAGMA query_only=OFF")
+    src.execute("UPDATE decisions SET event='replacement' WHERE seq=1")
+    src.commit()
+    add(src,2,120,250)
+    result=fast.tick(src,dst,clock=lambda:130)
+    assert result["state"]=="source_anchor_changed"
+    assert result["cursor"]==1 and result["captured"]==0
+
+
+def test_existing_cursor_without_anchor_is_not_silently_rebound():
+    src=source()
+    dst=sqlite3.connect(":memory:")
+    add(src,1,100,200)
+    fast.setup(dst)
+    dst.execute("INSERT INTO fast_capture_state VALUES(1,1)")
+    dst.commit()
+    assert fast.tick(src,dst,clock=lambda:110)["state"]=="source_anchor_unverified"
