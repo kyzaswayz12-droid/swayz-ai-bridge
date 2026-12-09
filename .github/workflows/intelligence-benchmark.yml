@@ -4,6 +4,8 @@ on:
     paths:
       - 'trading/scenarios/intelligence_*.py'
       - 'ops/intelligence-research/**'
+      - 'ops/economics-research/**'
+      - 'tests/test_intelligence_economics_worker.py'
       - '.github/workflows/intelligence-benchmark.yml'
   workflow_dispatch:
 permissions:
@@ -65,3 +67,20 @@ jobs:
           name: economics-endurance
           path: endurance-results/*.json
           retention-days: 14
+  economics-unit-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate staged units without installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cp ops/economics-research/*.service ops/economics-research/*.timer "$tmp/"
+          # Substitute the runner's Python path only for syntax verification.
+          sed -i "s|/opt/swayz/continuous-learning/.venv/bin/python|$(command -v python3)|" "$tmp/swayz-economics-archive.service"
+          systemd-analyze verify "$tmp/swayz-economics-archive.service" "$tmp/swayz-economics-archive.timer"
