@@ -19,6 +19,10 @@ def tick(source, observer, dst, clock=time.time, limit=1000):
     counts=dict(scanned=0,settled=0,pending=0,mismatch=0)
     # Rotate pending scans so missing early lessons do not starve later rows.
     with dst:
+        dst.execute("BEGIN IMMEDIATE")
+        latched=dst.execute("SELECT reason FROM fast_capture_fault WHERE id=1").fetchone()
+        if latched:
+            return dict(counts,state="source_fault",fault=latched[0],promotion_eligible=False)
         dst.execute("CREATE TABLE IF NOT EXISTS settlement_scan(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL)")
         cursor=dst.execute("SELECT cursor FROM settlement_scan WHERE id=1").fetchone()
         cursor=cursor[0] if cursor else 0
