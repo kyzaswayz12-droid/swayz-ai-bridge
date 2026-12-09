@@ -38,3 +38,30 @@ jobs:
           name: intelligence-benchmark
           path: benchmark-results/*.json
           retention-days: 14
+  economics-endurance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Thirty simulated days of economic evidence
+        run: |
+          set -euo pipefail
+          mkdir -p endurance-results
+          python -m trading.scenarios.intelligence_economics_benchmark --days 30 --slots 480 --sizes 3 --prints-per-segment 50000 | tee endurance-results/economics-30day.json
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: economics-endurance
+          path: endurance-results/*.json
+          retention-days: 14
