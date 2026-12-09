@@ -37,7 +37,7 @@ def guard(research,source,dst):
     if dst.execute("PRAGMA query_only").fetchone()[0]:
         raise ValueError("destination must be writable")
     existing={r[0] for r in dst.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if existing-set((*TABLES,"execution_archive_cursor","execution_pending_marks","execution_registration_cursor","execution_registration_anchor")):
+    if existing-set((*TABLES,"execution_archive_cursor","execution_pending_marks","execution_registration_cursor","execution_registration_anchor","execution_trial")):
         raise ValueError("destination must be a dedicated execution archive")
 
 
