@@ -1,0 +1,104 @@
+"""Isolated economics archive worker. No settlement, training or trading.
+
+The command line entry point is deliberately restricted to a dedicated state
+directory and independently authorised release. Faults latch on disk.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import time
+from contextlib import closing
+from pathlib import Path
+from . import intelligence_execution_archive as archive
+
+MAX_DB_BYTES=256*1024*1024
+MIN_FREE_BYTES=1024*1024*1024
+BATCH=1000
+STATE=Path("/var/lib/swayz-economics")
+CONFIG=Path("/etc/swayz-economics")
+RESEARCH=Path("/var/lib/swayz-intelligence/research.sqlite")
+SOURCE=Path("/var/lib/swayz-continuous-learning/paper.sqlite3")
+SHA=re.compile(r"[0-9a-f]{40}")
+
+
+def readonly(path):
+    db=sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=2)
+    db.execute("PRAGMA query_only=ON")
+    db.execute("BEGIN")
+    return db
+
+
+def approved(config,release_dir):
+    marker=config/"approved-archive"
+    release=release_dir/"RELEASE_SHA"
+    if (config/"STOP").exists():
+        raise ValueError("emergency stop")
+    for p in (marker,release):
+        info=p.stat(follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode & 0o022:
+            raise ValueError("untrusted approval or release marker")
+    a=marker.read_text().strip()
+    r=release.read_text().strip()
+    if not SHA.fullmatch(a) or a!=r:
+        raise ValueError("release approval mismatch")
+    return r
+
+
+def latch(state,reason):
+    # Preserve first fault. No automatic reset and no source writes.
+    p=state/"FAULT"
+    try:
+        with p.open("x") as f:
+            json.dump(dict(at=int(time.time()),reason=str(reason)[:500]),f)
+            f.flush()
+            os.fsync(f.fileno())
+    except FileExistsError:
+        pass
+
+
+def sizes(state):
+    return sum(p.stat().st_size for p in state.iterdir() if p.is_file())
+
+
+def run(state,config,release_dir,research,source):
+    if (state/"FAULT").exists():
+        return dict(state="fault_latched",promotion_eligible=False)
+    if (config/"STOP").exists():
+        return dict(state="stopped",promotion_eligible=False)
+    revision=approved(config,release_dir)
+    dest=state/"archive.sqlite"
+    try:
+        if dest.is_symlink() or any(dest.exists() and dest.samefile(p) for p in (research,source)):
+            raise ValueError("destination aliases source")
+        if sizes(state)>=MAX_DB_BYTES:
+            raise ValueError("archive storage limit")
+        if shutil.disk_usage(state).free<MIN_FREE_BYTES+MAX_DB_BYTES:
+            raise ValueError("archive disk headroom limit")
+        with closing(readonly(research)) as r, closing(readonly(source)) as s:
+            tables={x[0] for x in r.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "fast_capture_fault" not in tables or r.execute("SELECT 1 FROM fast_capture_fault WHERE id=1").fetchone():
+                raise ValueError("upstream capture continuity unavailable")
+            with closing(sqlite3.connect(dest,timeout=2)) as d:
+                page=d.execute("PRAGMA page_size").fetchone()[0]
+                d.execute("PRAGMA max_page_count="+str(MAX_DB_BYTES//page))
+                result=archive.tick(r,s,d,int(time.time()),limit=BATCH)
+        return dict(result,state="completed",revision=revision,
+            state_bytes=sizes(state),promotion_eligible=False)
+    except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,ArithmeticError) as exc:
+        latch(state,exc)
+        raise
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.parse_args()
+    release=Path(__file__).resolve().parents[2]
+    print(json.dumps(run(STATE,CONFIG,release,RESEARCH,SOURCE),allow_nan=False))
+
+
+if __name__=="__main__":
+    main()
