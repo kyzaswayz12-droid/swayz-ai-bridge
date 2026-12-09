@@ -34,6 +34,7 @@ def fixture(tmp,monkeypatch):
                 fees={"coinbase":50,"kraken":80})))
     with sqlite3.connect(s) as db:
         db.execute("CREATE TABLE marks(at INTEGER,venue TEXT,book TEXT,volume REAL)")
+    monkeypatch.setattr(worker,"verify_release",lambda *args: {"content_verified":True})
     monkeypatch.setattr(worker.time,"time",lambda:105)
     return state,config,release,r,s
 
