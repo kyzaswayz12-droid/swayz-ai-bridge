@@ -1,7 +1,7 @@
 """Independent research orchestration. No installation or trading authority.
 
 Capture and settlement use short transactions. Expensive fitting runs on a
-read snapshot copied into memory, then publishes immutable artifacts in a
+bounded disk-backed snapshot, then publishes immutable artifacts in a
 short transaction. A single training process is assumed; competing publishes
 fail closed. This prototype requires resource benchmarking before activation.
 """
@@ -9,6 +9,8 @@ import argparse
 import json
 import sqlite3
 import time
+import tempfile
+import shutil
 from contextlib import closing
 from pathlib import Path
 from . import intelligence_fast_capture as capture
@@ -19,6 +21,9 @@ from . import intelligence_registry as registry
 from . import intelligence_evidence as evidence
 
 DAY=86400
+MAX_SNAPSHOT_BYTES=256*1024*1024
+MIN_FREE_BYTES=512*1024*1024
+MAX_SNAPSHOT_SECONDS=30
 
 
 def setup(dst):
@@ -26,6 +31,16 @@ def setup(dst):
     cycle.setup(dst)
     receipts.setup(dst)
     dst.execute('CREATE TABLE IF NOT EXISTS intelligence_publications(model_id TEXT PRIMARY KEY,published_at INTEGER NOT NULL)')
+    for action in ("UPDATE","DELETE"):
+        dst.execute(f"""CREATE TRIGGER IF NOT EXISTS intelligence_publications_{action.lower()}_guard
+            BEFORE {action} ON intelligence_publications BEGIN
+            SELECT RAISE(ABORT,'append-only publication'); END""")
+    dst.execute("""CREATE TRIGGER IF NOT EXISTS intelligence_publications_insert_guard
+        BEFORE INSERT ON intelligence_publications WHEN EXISTS(
+        SELECT 1 FROM intelligence_publications WHERE model_id=NEW.model_id)
+        OR NOT EXISTS(SELECT 1 FROM intelligence_models WHERE model_id=NEW.model_id
+                      AND cutoff<=NEW.published_at)
+        BEGIN SELECT RAISE(ABORT,'invalid or duplicate publication'); END""")
     dst.commit()
 
 
@@ -39,7 +54,7 @@ def settlement_tick(source,observer,dst,clock=time.time,limit=1000):
     return settlement.tick(source,observer,dst,clock,limit)
 
 
-def train_tick(dst,clock=time.time):
+def train_tick(dst,clock=time.time,snapshot_dir=None):
     """Snapshot outside write transaction; use real publication time for eligibility."""
     if dst.in_transaction:
         raise ValueError("training requires a connection without an open transaction")
@@ -49,13 +64,24 @@ def train_tick(dst,clock=time.time):
     previous=dst.execute("SELECT max(day) FROM intelligence_cycle").fetchone()[0]
     if previous is not None and day<=previous:
         return dict(state="already_attempted",created=0)
-    with closing(sqlite3.connect(":memory:")) as copy:
-        dst.backup(copy)
-        with copy:
-            created=registry.refit(copy,started)
-        artifacts=[registry.load(copy.execute(
-            "SELECT artifact FROM intelligence_models WHERE model_id=?",(identity,)).fetchone()[0])
-            for identity in created]
+    page_size=dst.execute("PRAGMA page_size").fetchone()[0]
+    size=page_size*dst.execute("PRAGMA page_count").fetchone()[0]
+    if size>MAX_SNAPSHOT_BYTES:
+        return dict(state="snapshot_size_limit",created=0,snapshot_bytes=size)
+    if shutil.disk_usage(snapshot_dir or tempfile.gettempdir()).free<MIN_FREE_BYTES+size:
+        return dict(state="snapshot_disk_limit",created=0)
+    deadline=time.monotonic()+MAX_SNAPSHOT_SECONDS
+    def progress(status,remaining,total):
+        if total*page_size>MAX_SNAPSHOT_BYTES or time.monotonic()>deadline:
+            raise RuntimeError("snapshot resource limit")
+    with tempfile.TemporaryDirectory(prefix="swayz-intelligence-",dir=snapshot_dir) as tmp:
+        with closing(sqlite3.connect(Path(tmp)/"fit.sqlite")) as copy:
+            dst.backup(copy,pages=128,progress=progress,sleep=.01)
+            with copy:
+                created=registry.refit(copy,started)
+            artifacts=[registry.load(copy.execute(
+                "SELECT artifact FROM intelligence_models WHERE model_id=?",(identity,)).fetchone()[0])
+                for identity in created]
     published=int(clock())
     if published<started or published//DAY!=day:
         return dict(state="publication_clock_changed",created=0)
@@ -94,6 +120,7 @@ def main():
     parser.add_argument("--source",type=Path)
     parser.add_argument("--observer",type=Path)
     parser.add_argument("--choices",action="store_true")
+    parser.add_argument("--snapshot-dir",type=Path)
     args=parser.parse_args()
     dest=args.destination.resolve()
     paths=[p.resolve() for p in (args.source,args.observer) if p is not None]
@@ -117,7 +144,7 @@ def main():
             with closing(readonly(args.source)) as src, closing(readonly(args.observer)) as obs:
                 result=settlement_tick(src,obs,dst)
         elif args.mode=="train":
-            result=train_tick(dst)
+            result=train_tick(dst,snapshot_dir=args.snapshot_dir)
         else:
             dst.execute("PRAGMA query_only=ON")
             result=status(dst,int(time.time()))
