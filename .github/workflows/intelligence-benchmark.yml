@@ -26,10 +26,12 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - name: Synthetic benchmark only
         run: |
-          set -eu
+          set -euo pipefail
           mkdir -p benchmark-results
           python -m trading.scenarios.intelligence_benchmark --scopes 1 --rows-per-day 10 | tee benchmark-results/small.json
           python -m trading.scenarios.intelligence_benchmark --scopes 5 --rows-per-day 20 | tee benchmark-results/medium.json
+          python -m trading.scenarios.intelligence_economics_benchmark --days 2 --slots 120 --sizes 3 --prints-per-segment 2000 | tee benchmark-results/economics-small.json
+          python -m trading.scenarios.intelligence_economics_benchmark --days 3 --slots 480 --sizes 3 --prints-per-segment 10000 | tee benchmark-results/economics-medium.json
         shell: bash
       - uses: actions/upload-artifact@v4
         with:
