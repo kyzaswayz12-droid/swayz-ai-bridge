@@ -59,6 +59,15 @@ def latch(state,reason):
             os.fsync(f.fileno())
     except FileExistsError:
         pass
+    sync_directory(state)
+
+
+def sync_directory(path):
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def sizes(state):
@@ -82,6 +91,17 @@ def locked_run(state,config,release_dir,research,source):
         return dict(state="stopped",promotion_eligible=False)
     revision=approved(config,release_dir)
     dest=state/"archive.sqlite"
+    # A durable in-flight marker survives SIGKILL, OOM or host interruption.
+    # An interrupted cycle requires operator review, not automatic retry.
+    inflight=state/"IN_FLIGHT"
+    if inflight.exists():
+        latch(state,"previous archive cycle interrupted")
+        return dict(state="fault_latched",promotion_eligible=False)
+    with inflight.open("x") as f:
+        f.write(revision+"\n")
+        f.flush()
+        os.fsync(f.fileno())
+    sync_directory(state)
     try:
         if dest.is_symlink() or any(dest.exists() and dest.samefile(p) for p in (research,source)):
             raise ValueError("destination aliases source")
@@ -95,11 +115,15 @@ def locked_run(state,config,release_dir,research,source):
                 raise ValueError("upstream capture continuity unavailable")
             with closing(sqlite3.connect(dest,timeout=2)) as d:
                 page=d.execute("PRAGMA page_size").fetchone()[0]
-                d.execute("PRAGMA max_page_count="+str(MAX_DB_BYTES//page))
+                cap=d.execute("PRAGMA max_page_count="+str(MAX_DB_BYTES//page)).fetchone()[0]
+                if cap*page>MAX_DB_BYTES:
+                    raise ValueError("archive already exceeds page limit")
                 # Recheck release approval at the write boundary.
                 if approved(config,release_dir)!=revision:
                     raise ValueError("approval changed")
                 result=archive.tick(r,s,d,int(time.time()),limit=BATCH)
+        inflight.unlink()
+        sync_directory(state)
         return dict(result,state="completed",revision=revision,
             state_bytes=sizes(state),promotion_eligible=False)
     except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,ArithmeticError) as exc:
