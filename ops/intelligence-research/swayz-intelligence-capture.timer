@@ -1,0 +1,8 @@
+[Unit]
+Description=Poll Swayz prospective research inputs
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target
