@@ -3,6 +3,7 @@ import argparse
 import json
 import shutil
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from . import intelligence_preflight as common
 from . import intelligence_economics_worker as worker
@@ -24,7 +25,7 @@ def report(release,revision,manifest_digest):
     checks["state_exists"]=worker.STATE.exists()
     checks["fault_present"]=any((worker.STATE/n).exists() for n in ("FAULT","IN_FLIGHT"))
     try:
-        with worker.readonly(worker.RESEARCH) as r:
+        with closing(worker.readonly(worker.RESEARCH)) as r:
             checks["upstream_fault"]=bool(r.execute("SELECT 1 FROM fast_capture_fault WHERE id=1").fetchone())
     except Exception:
         checks["upstream_fault"]=None
