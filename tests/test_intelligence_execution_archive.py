@@ -96,3 +96,30 @@ def test_pending_queue_reconstructed_and_drained(tmp_path):
     assert archive.tick(r,s,d,210)["marks_archived"]==2
     assert d.execute("SELECT count(*) FROM execution_pending_marks").fetchone()[0]==0
     assert snapshot(d,220)[0]["complete"]
+
+
+def test_registration_cursor_bounds_and_future_visibility():
+    r,s,d=fixture()
+    r.execute("PRAGMA query_only=OFF")
+    evidence.append(r,"intelligence_inputs",2,106,
+        dict(sid=0,scope="fixture",issued=105,entry=115,due=205,
+             plan=dict(source="capture",quantity="0.01",fees={"coinbase":50,"kraken":80})))
+    r.commit()
+    r.execute("PRAGMA query_only=ON")
+    a=archive.tick(r,s,d,105)
+    assert a["registration_scanned"]==1 and a["registration_cursor"]==1
+    assert a["registration_backlog"]
+    b=archive.tick(r,s,d,116)
+    assert b["registration_scanned"]==1 and b["registration_late"]==1
+    assert b["registration_cursor"]==2 and not b["registration_backlog"]
+    assert archive.tick(r,s,d,117)["registration_scanned"]==0
+    assert len(snapshot(d,220))==1
+
+
+def test_registration_cursor_rejects_highwater_regression():
+    r,s,d=fixture()
+    archive.tick(r,s,d,105)
+    d.execute("UPDATE execution_registration_cursor SET seq=2")
+    d.commit()
+    with pytest.raises(ValueError,match="highwater"):
+        archive.tick(r,s,d,120)
