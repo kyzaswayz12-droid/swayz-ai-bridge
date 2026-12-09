@@ -1,0 +1,157 @@
+"""Isolated prospective matched-book evidence archive, not an execution engine.
+
+Explicitly register captured opportunities before entry. Import retained source
+minute marks with their actual archive observation time (not the market clock).
+No account evidence, maker fills, scheduler, or production-ledger writes.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+from .intelligence_evidence import canonical
+from .intelligence_fee_tiers import number
+
+VENUES=("coinbase","kraken")
+TABLES=("execution_registrations","execution_book_marks")
+
+
+def digest(payload):
+    return hashlib.sha256(canonical(payload).encode()).hexdigest()
+
+
+def path(db):
+    rows=db.execute("PRAGMA database_list").fetchall()
+    return next((r[2] for r in rows if r[1]=="main"),"")
+
+
+def guard(research,source,dst):
+    if len({id(research),id(source),id(dst)})!=3:
+        raise ValueError("distinct connections required")
+    if any(d.execute("PRAGMA query_only").fetchone()[0]!=1 for d in (research,source)):
+        raise ValueError("both sources must be query-only")
+    paths=[path(d) for d in (research,source,dst)]
+    for i,a in enumerate(paths):
+        for b in paths[i+1:]:
+            if a and b and (Path(a).resolve()==Path(b).resolve() or os.path.samefile(a,b)):
+                raise ValueError("distinct database files required")
+    if dst.execute("PRAGMA query_only").fetchone()[0]:
+        raise ValueError("destination must be writable")
+    existing={r[0] for r in dst.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if existing-set(TABLES):
+        raise ValueError("destination must be a dedicated execution archive")
+
+
+def setup(dst):
+    dst.execute("""CREATE TABLE IF NOT EXISTS execution_registrations(
+        seq INTEGER PRIMARY KEY, registered_at INTEGER NOT NULL, entry_at INTEGER NOT NULL,
+        due_at INTEGER NOT NULL, payload TEXT NOT NULL, digest TEXT NOT NULL)""")
+    dst.execute("""CREATE TABLE IF NOT EXISTS execution_book_marks(
+        venue TEXT NOT NULL, at INTEGER NOT NULL, observed_at INTEGER NOT NULL,
+        payload TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(venue,at))""")
+    for table in TABLES:
+        key="seq=NEW.seq" if table==TABLES[0] else "venue=NEW.venue AND at=NEW.at"
+        dst.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_duplicate BEFORE INSERT ON {table}
+            WHEN EXISTS(SELECT 1 FROM {table} WHERE {key})
+            BEGIN SELECT RAISE(ABORT,'duplicate execution evidence'); END""")
+        for op in ("UPDATE","DELETE"):
+            dst.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_{op.lower()} BEFORE {op} ON {table}
+                BEGIN SELECT RAISE(ABORT,'append-only execution evidence'); END""")
+
+
+def tick(research,source,dst,now,limit=1000):
+    if type(now) is not int or type(limit) is not int or not 1<=limit<=1000:
+        raise ValueError("invalid archive clock or batch limit")
+    guard(research,source,dst)
+    counts=dict(registered=0,unsupported=0,marks_archived=0,missing_marks=0)
+    with dst:
+        dst.execute("BEGIN IMMEDIATE")
+        setup(dst)
+        # Future-entry registrations only. Late historical decisions are never
+        # retroactively admitted into this independent experiment.
+        rows=research.execute("""SELECT seq,observed_at,payload,digest FROM intelligence_inputs
+            WHERE observed_at<=? AND json_extract(payload,'$.entry')>?
+            ORDER BY seq""",(now,now))
+        for seq,captured,raw,ih in rows:
+            if counts["registered"]+counts["unsupported"]>=limit:
+                break
+            if dst.execute("SELECT 1 FROM execution_registrations WHERE seq=?",(seq,)).fetchone():
+                continue
+            p=json.loads(raw)
+            if digest([seq,captured,p])!=ih:
+                raise ValueError("input digest mismatch")
+            if not p["issued"]<=captured<=now<p["entry"]<p["due"]:
+                raise ValueError("invalid registration chronology")
+            plan=p["plan"]
+            # Restrict to the existing BTC capture plans with both venue rates.
+            # Other plan families need explicit product-identity adapters.
+            if plan.get("source")!="capture" or p["sid"]!=0 or plan.get("position_at_decision")=="long":
+                counts["unsupported"]+=1
+                continue
+            quantity=number(plan["quantity"])
+            fees={v:str(number(plan["fees"][v])) for v in VENUES}
+            if quantity<=0 or any(not 0<=number(f)<10000 for f in fees.values()):
+                raise ValueError("invalid quantity or configured fee")
+            payload=dict(source_seq=seq,source_digest=ih,source_captured_at=captured,
+                pair="BTC-USD",population="paper",quantity=str(quantity),
+                configured_fee_bps=fees,fee_provenance="configured_paper_not_account",
+                issued_at=p["issued"],entry_at=p["entry"],due_at=p["due"],scope=p["scope"])
+            dst.execute("INSERT INTO execution_registrations VALUES(?,?,?,?,?,?)",
+                (seq,now,p["entry"],p["due"],canonical(payload),digest([seq,now,payload])))
+            counts["registered"]+=1
+        # Shared immutable marks, bounded per tick. Missing marks are retried,
+        # not converted to no-fill. Existing source marks lack arrival times.
+        clocks=dst.execute("""SELECT entry_at FROM execution_registrations WHERE entry_at<=?
+            UNION SELECT due_at FROM execution_registrations WHERE due_at<=?
+            ORDER BY 1""",(now,now))
+        checked=0
+        for (at,) in clocks:
+            for venue in VENUES:
+                if dst.execute("SELECT 1 FROM execution_book_marks WHERE venue=? AND at=?",(venue,at)).fetchone():
+                    continue
+                if checked>=limit:
+                    break
+                checked+=1
+                row=source.execute("SELECT book,volume FROM marks WHERE at=? AND venue=?",(at,venue)).fetchone()
+                if row is None:
+                    counts["missing_marks"]+=1
+                    continue
+                book=json.loads(row[0])
+                payload=dict(venue=venue,at=at,observed_at=now,pair="BTC-USD",
+                    bids=book["bids"],asks=book["asks"],volume=row[1],
+                    provenance="retained_source_minute_mark",original_arrival_at=None,
+                    actual_fill=False)
+                # Preserve source evidence as-is; book validity is checked by
+                # downstream evaluation, never repair or fabricate levels here.
+                dst.execute("INSERT INTO execution_book_marks VALUES(?,?,?,?,?)",
+                    (venue,at,now,canonical(payload),digest([venue,at,now,payload])))
+                counts["marks_archived"]+=1
+            if checked>=limit:
+                break
+    return dict(counts,mode="isolated_sampled_book_archive",
+        training_eligible=False,promotion_eligible=False,actual_fills_verified=False)
+
+
+def snapshot(dst,as_of):
+    if dst.execute("PRAGMA query_only").fetchone()[0]!=1 or not dst.in_transaction:
+        raise ValueError("requires query-only snapshot transaction")
+    if type(as_of) is not int:
+        raise ValueError("invalid snapshot clock")
+    for seq,registered,entry,due,raw,ih in dst.execute(
+        "SELECT * FROM execution_registrations WHERE registered_at<=? ORDER BY seq",(as_of,)):
+        p=json.loads(raw)
+        if digest([seq,registered,p])!=ih or not p["issued_at"]<=p["source_captured_at"]<=registered<entry<due or (entry,due)!=(p["entry_at"],p["due_at"]):
+            raise ValueError("registration integrity failure")
+        marks={}
+        for venue in VENUES:
+            for at in (entry,due):
+                row=dst.execute("""SELECT observed_at,payload,digest FROM execution_book_marks
+                    WHERE venue=? AND at=? AND observed_at<=?""",(venue,at,as_of)).fetchone()
+                if row is None:
+                    continue
+                observed,raw,ih=row
+                m=json.loads(raw)
+                if digest([venue,at,observed,m])!=ih or observed<at or (m["venue"],m["at"],m["observed_at"])!=(venue,at,observed):
+                    raise ValueError("mark integrity failure")
+                marks[(venue,at)]=m
+        yield dict(seq=seq,registered_at=registered,registration=p,marks=marks,
+            complete=len(marks)==4,actual_fills_verified=False)
