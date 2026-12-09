@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily Swayz research model training
+[Timer]
+OnCalendar=*-*-* 04:30:00 UTC
+Persistent=false
+AccuracySec=30s
+[Install]
+WantedBy=timers.target
