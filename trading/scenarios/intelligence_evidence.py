@@ -13,10 +13,14 @@ def canonical(value):
 
 
 def setup(db):
+    db.execute("PRAGMA recursive_triggers=ON")
     for table in ("intelligence_inputs", "intelligence_outcomes"):
         db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
             seq INTEGER PRIMARY KEY, observed_at INTEGER NOT NULL,
             payload TEXT NOT NULL, digest TEXT NOT NULL)""")
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_duplicate_guard
+            BEFORE INSERT ON {table} WHEN EXISTS(SELECT 1 FROM {table} WHERE seq=NEW.seq)
+            BEGIN SELECT RAISE(ABORT, 'duplicate evidence'); END""")
         for action in ("UPDATE", "DELETE"):
             db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_{action.lower()}_guard
                 BEFORE {action} ON {table} BEGIN
