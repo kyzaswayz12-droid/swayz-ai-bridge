@@ -1,0 +1,8 @@
+[Unit]
+Description=Import completed Swayz research lessons
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target
