@@ -1,0 +1,126 @@
+"""Independent research orchestration. No installation or trading authority.
+
+Capture and settlement use short transactions. Expensive fitting runs on a
+read snapshot copied into memory, then publishes immutable artifacts in a
+short transaction. A single training process is assumed; competing publishes
+fail closed. This prototype requires resource benchmarking before activation.
+"""
+import argparse
+import json
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+from . import intelligence_fast_capture as capture
+from . import intelligence_fast_settlement as settlement
+from . import intelligence_receipts as receipts
+from . import intelligence_cycle as cycle
+from . import intelligence_registry as registry
+from . import intelligence_evidence as evidence
+
+DAY=86400
+
+
+def capture_tick(source,dst,clock=time.time,limit=1000,choices=False):
+    if choices:
+        receipts.setup(dst)
+    return capture.tick(source,dst,clock,limit,
+                        on_capture=receipts.record if choices else None)
+
+
+def settlement_tick(source,observer,dst,clock=time.time,limit=1000):
+    return settlement.tick(source,observer,dst,clock,limit)
+
+
+def train_tick(dst,clock=time.time):
+    """Snapshot outside write transaction; use real publication time for eligibility."""
+    if dst.in_transaction:
+        raise ValueError("training requires a connection without an open transaction")
+    cycle.setup(dst)
+    dst.commit()
+    started=int(clock())
+    day=started//DAY
+    previous=dst.execute("SELECT max(day) FROM intelligence_cycle").fetchone()[0]
+    if previous is not None and day<=previous:
+        return dict(state="already_attempted",created=0)
+    with closing(sqlite3.connect(":memory:")) as copy:
+        dst.backup(copy)
+        with copy:
+            created=registry.refit(copy,started)
+        artifacts=[registry.load(copy.execute(
+            "SELECT artifact FROM intelligence_models WHERE model_id=?",(identity,)).fetchone()[0])
+            for identity in created]
+    published=int(clock())
+    if published<started or published//DAY!=day:
+        return dict(state="publication_clock_changed",created=0)
+    # Preserve the training cutoff, but require actual publication before use.
+    # A separate append-only table supplies this clock to the receipt selector.
+    with dst:
+        dst.execute("BEGIN IMMEDIATE")
+        last=dst.execute("SELECT max(day) FROM intelligence_cycle").fetchone()[0]
+        if last is not None and day<=last:
+            return dict(state="already_attempted",created=0)
+        for model in artifacts:
+            dst.execute("INSERT INTO intelligence_models VALUES(?,?,?,?)",
+                (model["model_id"],model["scope"],model["cutoff"],evidence.canonical(model)))
+            dst.execute("INSERT INTO intelligence_publications VALUES(?,?)",
+                        (model["model_id"],published))
+        dst.execute("INSERT INTO intelligence_cycle VALUES(?,?,?)",(day,published,len(artifacts)))
+    return dict(state="completed",created=len(artifacts),published_at=published)
+
+
+def status(dst,now):
+    counts=evidence.counts(dst,now)
+    captured=dst.execute("SELECT count(*) FROM intelligence_inputs WHERE observed_at<=?",(now,)).fetchone()[0]
+    settled=sum(counts["enter"].values())
+    models=dst.execute("SELECT count(*) FROM intelligence_publications WHERE published_at<=?",(now,)).fetchone()[0]
+    return dict(captured=captured,settled=settled,pending=captured-settled,
+                outcomes=counts,published_models=models,promotion_eligible=False)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode",choices=("capture","settle","train","status"))
+    parser.add_argument("destination",type=Path)
+    parser.add_argument("--source",type=Path)
+    parser.add_argument("--observer",type=Path)
+    parser.add_argument("--choices",action="store_true")
+    args=parser.parse_args()
+    dest=args.destination.resolve()
+    paths=[p.resolve() for p in (args.source,args.observer) if p is not None]
+    if any(p==dest or (p.exists() and dest.exists() and p.samefile(dest)) for p in paths):
+        parser.error("destination must be distinct from sources")
+    # Never open an unrelated existing database for mutation.
+    if not dest.exists() and args.mode!="capture":
+        parser.error("capture must initialize the destination")
+    with closing(sqlite3.connect(dest,timeout=2)) as dst:
+        tables={r[0] for r in dst.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if tables and "fast_capture_state" not in tables:
+            parser.error("destination is not a fast-capture research database")
+        if args.mode=="capture":
+            if not args.source:
+                parser.error("capture requires source")
+            with closing(readonly(args.source)) as src:
+                result=capture_tick(src,dst,choices=args.choices)
+        elif args.mode=="settle":
+            if not args.source or not args.observer:
+                parser.error("settlement requires both sources")
+            with closing(readonly(args.source)) as src, closing(readonly(args.observer)) as obs:
+                result=settlement_tick(src,obs,dst)
+        elif args.mode=="train":
+            result=train_tick(dst)
+        else:
+            dst.execute("PRAGMA query_only=ON")
+            result=status(dst,int(time.time()))
+        print(json.dumps(result,allow_nan=False))
+
+
+def readonly(path):
+    db=sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=2)
+    db.row_factory=sqlite3.Row
+    db.execute("PRAGMA query_only=ON")
+    return db
+
+
+if __name__=="__main__":
+    main()
