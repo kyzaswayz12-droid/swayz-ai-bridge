@@ -37,7 +37,7 @@ def guard(research,source,dst):
     if dst.execute("PRAGMA query_only").fetchone()[0]:
         raise ValueError("destination must be writable")
     existing={r[0] for r in dst.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if existing-set((*TABLES,"execution_archive_cursor","execution_pending_marks")):
+    if existing-set((*TABLES,"execution_archive_cursor","execution_pending_marks","execution_registration_cursor")):
         raise ValueError("destination must be a dedicated execution archive")
 
 
@@ -50,6 +50,8 @@ def setup(dst):
         payload TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(venue,at))""")
     dst.execute("""CREATE TABLE IF NOT EXISTS execution_archive_cursor(
         id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL, venue TEXT NOT NULL)""")
+    dst.execute("""CREATE TABLE IF NOT EXISTS execution_registration_cursor(
+        id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL)""")
     # Maintain a dedicated work queue instead of rebuilding the union of every
     # historical entry and exit on each tick. Reconcile existing archives once.
     if not dst.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_pending_marks'").fetchone():
@@ -80,28 +82,35 @@ def tick(research,source,dst,now,limit=1000):
     with dst:
         dst.execute("BEGIN IMMEDIATE")
         setup(dst)
-        # Future-entry registrations only. Late historical decisions are never
-        # retroactively admitted into this independent experiment.
+        # Capture ledger sequence numbers are append-only and monotonic.
+        # Scan bounded new rows, including unsupported and late rows, rather
+        # than repeatedly parsing every historical JSON payload.
+        state=dst.execute("SELECT seq FROM execution_registration_cursor WHERE id=1").fetchone()
+        cursor=state[0] if state else 0
+        highwater=research.execute("SELECT coalesce(max(seq),0) FROM intelligence_inputs").fetchone()[0]
+        if highwater<cursor:
+            raise ValueError("research input highwater regressed")
+        counts.update(registration_scanned=0,registration_late=0)
         rows=research.execute("""SELECT seq,observed_at,payload,digest FROM intelligence_inputs
-            WHERE observed_at<=? AND json_extract(payload,'$.entry')>?
-            AND json_extract(payload,'$.sid')=0
-            AND json_extract(payload,'$.plan.source')='capture'
-            ORDER BY seq""",(now,now))
+            WHERE seq>? ORDER BY seq LIMIT ?""",(cursor,limit)).fetchall()
         for seq,captured,raw,ih in rows:
-            if counts["registered"]+counts["unsupported"]>=limit:
+            if captured>now:
                 break
-            if dst.execute("SELECT 1 FROM execution_registrations WHERE seq=?",(seq,)).fetchone():
-                continue
             p=json.loads(raw)
             if digest([seq,captured,p])!=ih:
                 raise ValueError("input digest mismatch")
-            if not p["issued"]<=captured<=now<p["entry"]<p["due"]:
+            if not p["issued"]<=captured<p["entry"]<p["due"]:
                 raise ValueError("invalid registration chronology")
+            cursor=seq
+            counts["registration_scanned"]+=1
+            if dst.execute("SELECT 1 FROM execution_registrations WHERE seq=?",(seq,)).fetchone():
+                continue
             plan=p["plan"]
-            # Restrict to the existing BTC capture plans with both venue rates.
-            # Other plan families need explicit product-identity adapters.
             if plan.get("source")!="capture" or p["sid"]!=0 or plan.get("position_at_decision")=="long":
                 counts["unsupported"]+=1
+                continue
+            if now>=p["entry"]:
+                counts["registration_late"]+=1
                 continue
             quantity=number(plan["quantity"])
             fees={v:str(number(plan["fees"][v])) for v in VENUES}
@@ -119,6 +128,10 @@ def tick(research,source,dst,now,limit=1000):
                         SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM execution_book_marks
                         WHERE venue=? AND at=?)""",(at,venue,venue,at))
             counts["registered"]+=1
+        dst.execute("INSERT OR REPLACE INTO execution_registration_cursor VALUES(1,?)",(cursor,))
+        counts["registration_cursor"]=cursor
+        counts["registration_highwater"]=highwater
+        counts["registration_backlog"]=cursor<highwater
         # Shared immutable marks, bounded per tick. Missing marks are retried,
         # not converted to no-fill. Existing source marks lack arrival times.
         cursor=dst.execute("SELECT at,venue FROM execution_archive_cursor WHERE id=1").fetchone()
