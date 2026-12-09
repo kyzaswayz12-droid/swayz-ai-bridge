@@ -13,11 +13,12 @@ def report(db, now):
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     required={"fast_capture_state","fast_capture_log","intelligence_inputs",
               "intelligence_outcomes","intelligence_cycle","intelligence_publications",
-              "intelligence_receipts"}
+              "intelligence_receipts","fast_capture_fault"}
     missing=sorted(required-tables)
     if missing:
         return dict(state="uninitialized_or_incompatible",missing_tables=missing,
                     promotion_eligible=False)
+    latched=db.execute("SELECT reason FROM fast_capture_fault WHERE id=1").fetchone()
     capture=db.execute("""SELECT reason,count(*),min(lead_seconds),max(observed_at)
         FROM fast_capture_log WHERE observed_at<=? GROUP BY reason""",(now,)).fetchall()
     admissions={reason:dict(count=n,min_lead_seconds=lead,last_observed_at=at)
@@ -36,6 +37,8 @@ def report(db, now):
     receipt_count=db.execute("SELECT count(*) FROM intelligence_receipts WHERE observed_at<=?",(now,)).fetchone()[0]
     last_capture=max((x["last_observed_at"] for x in admissions.values()),default=None)
     return dict(state="research_ledger_snapshot",as_of=now,admissions=admissions,
+        current_source_fault=latched[0] if latched else None,
+        capture_settlement_training_blocked=bool(latched),
         attempted_supported=attempted,capture_fraction=accepted/attempted if attempted else None,
         captured=captured,settled=settled,pending=captured-settled,
         oldest_pending_due=oldest,oldest_pending_overdue_seconds=max(0,now-oldest) if oldest is not None else None,
