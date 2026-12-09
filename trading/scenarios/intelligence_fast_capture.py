@@ -4,6 +4,7 @@ Reads the source decision ledger only; writes to a distinct research database.
 No settlement, forecasting, training, timer installation or trading authority.
 """
 import argparse
+import hashlib
 import json
 import sqlite3
 import time
@@ -18,9 +19,27 @@ def setup(dst):
     evidence.setup(dst)
     dst.execute("""CREATE TABLE IF NOT EXISTS fast_capture_state(
         id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL)""")
+    dst.execute("""CREATE TABLE IF NOT EXISTS fast_capture_anchor(
+        id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, digest TEXT NOT NULL)""")
+    dst.execute("""CREATE TABLE IF NOT EXISTS fast_capture_fault(
+        id INTEGER PRIMARY KEY CHECK(id=1), reason TEXT NOT NULL)""")
     dst.execute("""CREATE TABLE IF NOT EXISTS fast_capture_log(
         seq INTEGER PRIMARY KEY, observed_at INTEGER NOT NULL,
         reason TEXT NOT NULL, lead_seconds INTEGER NOT NULL)""")
+
+
+def fingerprint(row):
+    return hashlib.sha256(evidence.canonical(dict(row)).encode()).hexdigest()
+
+
+def anchor(dst,row):
+    dst.execute("INSERT OR REPLACE INTO fast_capture_anchor VALUES(1,?,?)",
+                (row["seq"],fingerprint(row)))
+
+
+def fault(dst,cursor,reason):
+    dst.execute("INSERT OR IGNORE INTO fast_capture_fault VALUES(1,?)",(reason,))
+    return dict(state=reason,cursor=cursor,scanned=0,captured=0,late=0)
 
 
 def supported(row):
@@ -40,15 +59,28 @@ def tick(src,dst,clock=time.time,limit=MAX_BATCH,on_capture=None):
     with dst:
         dst.execute("BEGIN IMMEDIATE")
         state=dst.execute("SELECT cursor FROM fast_capture_state WHERE id=1").fetchone()
+        latched=dst.execute("SELECT reason FROM fast_capture_fault WHERE id=1").fetchone()
+        if latched:
+            return dict(state=latched[0],cursor=state[0] if state else 0,scanned=0,captured=0,late=0)
         if state is None:
             # Explicitly begin prospectively, even if recent old entries remain open.
-            cursor=src.execute("SELECT coalesce(max(seq),0) FROM decisions").fetchone()[0]
+            last=src.execute("SELECT * FROM decisions ORDER BY seq DESC LIMIT 1").fetchone()
+            cursor=last["seq"] if last else 0
+            if last is not None:
+                anchor(dst,last)
             dst.execute("INSERT INTO fast_capture_state VALUES(1,?)",(cursor,))
             return dict(state="armed",cursor=cursor,scanned=0,captured=0,late=0)
         cursor=state[0]
         highwater=src.execute("SELECT coalesce(max(seq),0) FROM decisions").fetchone()[0]
         if highwater<cursor:
-            return dict(state="source_highwater_regressed",cursor=cursor,scanned=0,captured=0,late=0)
+            return fault(dst,cursor,"source_highwater_regressed")
+        if cursor:
+            saved=dst.execute("SELECT seq,digest FROM fast_capture_anchor WHERE id=1").fetchone()
+            original=src.execute("SELECT * FROM decisions WHERE seq=?",(cursor,)).fetchone()
+            if saved is None or saved[0]!=cursor:
+                return fault(dst,cursor,"source_anchor_unverified")
+            if original is None or fingerprint(original)!=saved[1]:
+                return fault(dst,cursor,"source_anchor_changed")
         records=src.execute("SELECT * FROM decisions WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?",(cursor,highwater,limit)).fetchall()
         counts=dict(state="observed",scanned=0,captured=0,late=0,unsupported=0)
         for row in records:
@@ -69,6 +101,7 @@ def tick(src,dst,clock=time.time,limit=MAX_BATCH,on_capture=None):
                 counts["unsupported"]+=1
             counts["scanned"]+=1
             cursor=row["seq"]
+            anchor(dst,row)
         dst.execute("UPDATE fast_capture_state SET cursor=? WHERE id=1",(cursor,))
         return dict(counts,cursor=cursor)
 
