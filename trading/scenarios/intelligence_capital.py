@@ -22,8 +22,8 @@ def number(value):
 def replay(opportunities, as_of, initial_cash, max_position_fraction):
     """Replay a fixed sequence of pre-entry capital requests.
 
-    Each request contains an independently established entry cash cost
-    including fees and later observed net return. This is an accounting
+    Each request contains a fixed cash commitment established by decision time,
+    including fees, and a later observed net return on that exact commitment. This is an accounting
     fixture, not a claim that operational price evidence is already available.
     """
     cash=number(initial_cash)
@@ -77,6 +77,9 @@ def replay(opportunities, as_of, initial_cash, max_position_fraction):
         elif item.get("entry_cash_cost") is None:
             reason="unpriced_entry"
         else:
+            known=item.get("cost_known_at")
+            if type(known) is not int or known>decision:
+                raise ValueError("capital commitment unavailable at decision time")
             cost=number(item["entry_cash_cost"])
             if cost<=0:
                 raise ValueError("invalid entry cash cost")
