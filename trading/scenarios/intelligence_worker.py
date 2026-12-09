@@ -59,6 +59,9 @@ def train_tick(dst,clock=time.time,snapshot_dir=None):
     if dst.in_transaction:
         raise ValueError("training requires a connection without an open transaction")
     setup(dst)
+    latched=dst.execute("SELECT reason FROM fast_capture_fault WHERE id=1").fetchone()
+    if latched:
+        return dict(state="source_fault",fault=latched[0],created=0)
     started=int(clock())
     day=started//DAY
     previous=dst.execute("SELECT max(day) FROM intelligence_cycle").fetchone()[0]
@@ -89,6 +92,9 @@ def train_tick(dst,clock=time.time,snapshot_dir=None):
     # A separate append-only table supplies this clock to the receipt selector.
     with dst:
         dst.execute("BEGIN IMMEDIATE")
+        latched=dst.execute("SELECT reason FROM fast_capture_fault WHERE id=1").fetchone()
+        if latched:
+            return dict(state="source_fault",fault=latched[0],created=0)
         last=dst.execute("SELECT max(day) FROM intelligence_cycle").fetchone()[0]
         if last is not None and day<=last:
             return dict(state="already_attempted",created=0)
