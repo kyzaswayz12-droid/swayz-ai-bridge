@@ -6,6 +6,7 @@ from . import intelligence_models as baseline
 from . import intelligence_cross_market as cross_market
 from . import intelligence_ml as ml
 from . import intelligence_forest as forest
+from . import intelligence_boosting as boosting
 
 
 def regime(inputs):
@@ -32,10 +33,11 @@ def fit(rows, cutoff):
         if model is not None:
             specialists[key] = model
     linear = ml.fit(rows, cutoff)
+    trees = forest.fit(rows, cutoff, linear)
     artifact = dict(version="registered-regime-v1", cutoff=cutoff,
                     scope=base["scope"], baseline=base, specialists=specialists,
                     unknown_regime_n=sum(regime(r["inputs"]) is None for r in rows),
-                    promotion_eligible=False, cross_market=cross_market.fit(rows, cutoff), ml=linear, forest=forest.fit(rows, cutoff, linear))
+                    promotion_eligible=False, cross_market=cross_market.fit(rows, cutoff), ml=linear, forest=trees, boosting=boosting.fit(rows, cutoff, trees))
     artifact["model_id"] = sha256(canonical(artifact).encode()).hexdigest()
     return artifact
 
@@ -62,4 +64,6 @@ def evaluate(model, rows):
         result["ml"] = ml.evaluate(model["ml"], rows)
     if model.get("forest") is not None:
         result["forest"] = forest.evaluate(model["forest"], rows)
+    if model.get("boosting") is not None:
+        result["boosting"] = boosting.evaluate(model["boosting"], rows)
     return result
