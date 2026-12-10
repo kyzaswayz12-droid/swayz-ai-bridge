@@ -50,14 +50,24 @@ class ProviderDispatch:
     task: str | None = None
 
 
-def find_approval(database, *, key, owner, channel, claims, now, armed_at=0, development=False):
+def find_approval(database, *, key, owner, channel, claims, now, armed_at=0, development=False, expected_job=None, expected_task=None):
     """Find a fresh authenticated approval. Invalid and spent receipts are ignored."""
     table = "slack_development_approvals" if development else "slack_run_approvals"
     action = "approve_development" if development else "approve_label_validator"
+    if expected_job is not None or expected_task is not None:
+        if (not development or not isinstance(expected_job, str) or not SLACK_JOB.fullmatch(expected_job)
+                or not isinstance(expected_task, str) or not 1 <= len(expected_task) <= 400
+                or expected_task.strip() != expected_task):
+            raise PermissionError("Exact development approval required")
     with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as db:
-        rows = db.execute(
-            f"SELECT job_id, signed_request, signature FROM {table} ORDER BY rowid DESC LIMIT 100"
-        ).fetchall()
+        if expected_job is None:
+            rows = db.execute(
+                f"SELECT job_id, signed_request, signature FROM {table} ORDER BY rowid DESC LIMIT 100"
+            ).fetchall()
+        else:
+            rows = db.execute(
+                f"SELECT job_id, signed_request, signature FROM {table} WHERE job_id=?", (expected_job,)
+            ).fetchall()
     for job_id, raw, signature in reversed(rows):
         if not isinstance(job_id, str) or not SLACK_JOB.fullmatch(job_id):
             continue
@@ -70,6 +80,8 @@ def find_approval(database, *, key, owner, channel, claims, now, armed_at=0, dev
         if request["action"] != action or request["job_id"] != job_id:
             continue
         approval = request["approval"]
+        if expected_job is not None and (job_id != expected_job or approval.get("task") != expected_task):
+            continue
         event_at = int(approval["event_ts"].split(".", 1)[0])
         if (approval["user"], approval["channel"]) != (owner, channel):
             continue

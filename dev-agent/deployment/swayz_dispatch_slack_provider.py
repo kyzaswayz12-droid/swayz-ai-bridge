@@ -36,6 +36,8 @@ PROOF = "swayz-provider-stop-proof.service"
 PYTHON = "/usr/bin/python3"
 SYSTEMCTL = "/usr/bin/systemctl"
 RUNUSER = "/usr/sbin/runuser"
+# Process-local restriction, never written into the recurring policy.
+_exact_file = None
 
 
 def read_policy():
@@ -47,7 +49,14 @@ def read_policy():
     if (not isinstance(policy, dict) or set(policy) - {"development"} != fields
             or type(policy["enabled"]) is not bool):
         raise PermissionError("Invalid dispatcher policy")
-    if not policy["enabled"]:
+    if _exact_file is not None:
+        if policy["enabled"] or "development" not in policy:
+            raise PermissionError("Exact mode requires disabled recurring dispatch")
+        policy = {**policy, "enabled": True, "development": dict(policy["development"])}
+        if _exact_file not in policy["development"]["editable_files"]:
+            raise PermissionError("Exact file is outside approved scope")
+        policy["development"]["editable_files"] = [_exact_file]
+    elif not policy["enabled"]:
         return None
     if (any(not isinstance(policy[k], str) for k in fields - {"enabled", "stop_generation", "armed_at"})
             or any(type(policy[k]) is not int or policy[k] < 0 for k in ("stop_generation", "armed_at"))
@@ -574,7 +583,10 @@ def inspect_pending_correction(policy):
     return result
 
 
-def main():
+def main(*, expected_job=None, expected_task=None):
+    exact = expected_job is not None or expected_task is not None
+    if exact != (_exact_file is not None):
+        raise PermissionError("Exact admission context required")
     if os.geteuid() != 0:
         raise PermissionError("Root-controlled dispatcher required")
     policy = read_policy()
@@ -590,18 +602,31 @@ def main():
     fd = os.open(CLAIMS / ".dispatch.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     with os.fdopen(fd, "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        correction = execute_activated_correction(policy)
+        if exact:
+            if os.path.lexists(CORRECTION_PREFLIGHT) or os.path.lexists(Path("/etc/swayz-collaboration/correction-activation.json")):
+                raise PermissionError("Separate correction configuration present")
+            assert_slack_armed(STOP, policy["stop_generation"])
+            approval = find_approval(policy["approval_db"], key=key, owner=policy["owner"],
+                                     channel=policy["channel"], claims=CLAIMS, now=int(time.time()),
+                                     armed_at=policy["armed_at"], development=True,
+                                     expected_job=expected_job, expected_task=expected_task)
+            if approval is None or approval.slack_job != expected_job or approval.task != expected_task:
+                raise PermissionError("Exact fresh unspent approval unavailable")
+        else:
+            approval = None
+        correction = None if exact else execute_activated_correction(policy)
         if correction is not None:
             print(json.dumps(correction,sort_keys=True))
             return
-        correction = inspect_pending_correction(policy)
+        correction = None if exact else inspect_pending_correction(policy)
         if correction is not None:
             print(json.dumps(correction,sort_keys=True))
             return
-        approval = find_approval(policy["approval_db"], key=key, owner=policy["owner"],
-                                 channel=policy["channel"], claims=CLAIMS, now=int(time.time()),
-                                 armed_at=policy["armed_at"])
-        if approval is None and "development" in policy:
+        if not exact:
+            approval = find_approval(policy["approval_db"], key=key, owner=policy["owner"],
+                                     channel=policy["channel"], claims=CLAIMS, now=int(time.time()),
+                                     armed_at=policy["armed_at"])
+        if not exact and approval is None and "development" in policy:
             approval = find_approval(policy["approval_db"], key=key, owner=policy["owner"],
                                      channel=policy["channel"], claims=CLAIMS, now=int(time.time()),
                                      armed_at=policy["armed_at"], development=True)
@@ -612,6 +637,8 @@ def main():
                 nonlocal context, baseline
                 if selected.task is not None:
                     context, baseline = development_inputs(selected, policy)
+                if exact and (context is None or context["editable_files"] != [_exact_file]):
+                    raise PermissionError("Exact editable file unavailable")
                 return run_provider(selected, policy, context=context)
 
             result_path = CLAIMS / (approval.slack_job + ".result.json")
@@ -629,9 +656,41 @@ def main():
             print(json.dumps(outcome, sort_keys=True))
 
 
+def run_exact(job, task, editable_file):
+    """Explicit root one-shot; normal policy stays disabled, no fallback."""
+    global _exact_file
+    if _exact_file is not None or os.geteuid() != 0:
+        raise PermissionError("Independent root operator required")
+    from agent.slack_provider_dispatch import SLACK_JOB
+    if (not isinstance(job, str) or not SLACK_JOB.fullmatch(job)
+            or not isinstance(task, str) or not 1 <= len(task) <= 400 or task.strip() != task
+            or not isinstance(editable_file, str)):
+        raise PermissionError("Exact job, task and file required")
+    validate_development_paths([editable_file])
+    # Recurring timer and service must be inactive. Never start them here.
+    for unit in ("swayz-slack-provider-dispatch.timer", "swayz-slack-provider-dispatch.service"):
+        state = subprocess.check_output([SYSTEMCTL, "show", "--no-pager", unit,
+                                         "-p", "ActiveState", "--value"], timeout=10).decode().strip()
+        if state != "inactive":
+            raise PermissionError("Recurring dispatcher must remain inactive")
+    _exact_file = editable_file
+    try:
+        main(expected_job=job, expected_task=task)
+    finally:
+        _exact_file = None
+
+
 if __name__ == "__main__":
     try:
-        main()
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--exact-job")
+        parser.add_argument("--task")
+        parser.add_argument("--editable-file")
+        args = parser.parse_args()
+        if any(x is not None for x in (args.exact_job, args.task, args.editable_file)):
+            run_exact(args.exact_job, args.task, args.editable_file)
+        else:
+            main()
     except Exception as error:
         # Legacy subprocess output can include provider details. Log only the error class.
         print("SLACK_PROVIDER_DISPATCH_FAILED", type(error).__name__, file=sys.stderr)
