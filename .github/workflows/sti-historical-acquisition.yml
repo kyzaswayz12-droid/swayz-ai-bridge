@@ -1,0 +1,59 @@
+name: STI historical acquisition
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Enter ACQUIRE-STI-HISTORY to authorise up to 12 GiB download and 30 runner minutes"
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: sti-historical-acquisition
+  cancel-in-progress: false
+jobs:
+  acquire:
+    if: github.ref == 'refs/heads/research/sti-knowledge-bank' && inputs.confirmation == 'ACQUIRE-STI-HISTORY'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Acquire and independently reproduce eligible evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import os, shutil, tempfile, time
+          from pathlib import Path
+          from contextlib import closing
+          from sti.knowledge import KnowledgeBank, canonical
+          from sti.acquire_kraken import download, register_archive, MAX_DOWNLOAD
+          from sti.approval_handoff import prepare
+          root = Path(os.environ["RUNNER_TEMP"]).resolve()
+          if os.geteuid() == 0 or shutil.disk_usage(root).free < MAX_DOWNLOAD + 2*1024**3:
+              raise SystemExit("Insufficient isolated non-root runner disk capacity")
+          output = root / "sti-research"
+          with closing(KnowledgeBank(output)) as bank:
+              with tempfile.TemporaryDirectory(dir=root) as work:
+                  archive = Path(work)/"full.zip"
+                  parts = download(archive,budget=MAX_DOWNLOAD)
+                  now = int(time.time())
+                  report = register_archive(bank,archive,source_commit=os.environ["GITHUB_SHA"],created_at=now,receipts=parts)
+                  handoffs = {pair:prepare(bank,item["record"],archive,now=now,expires_at=now+7*86400)
+                              for pair,item in report["assets"].items()}
+                  (output/"coverage.json").write_bytes(canonical(report))
+                  (output/"unsigned-reviews.json").write_bytes(canonical(handoffs))
+                  print(canonical(report).decode())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sti-quarantined-history
+          path: |
+            ${{ runner.temp }}/sti-research/knowledge.sqlite3
+            ${{ runner.temp }}/sti-research/coverage.json
+            ${{ runner.temp }}/sti-research/unsigned-reviews.json
+          retention-days: 7
+          if-no-files-found: error
